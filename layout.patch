@@ -1,0 +1,47 @@
+diff --git a/shared/canvas-graph.ts b/shared/canvas-graph.ts
+index bdfc68b..f96755f 100644
+--- a/shared/canvas-graph.ts
++++ b/shared/canvas-graph.ts
+@@ -16,6 +16,12 @@ export function getDefaultNodeDimensions(
+   nodeType: NodeType,
+   aspectRatio?: AspectRatio,
+ ): { width: number; height: number } {
++  // Batch layout runs before generation. Reserve the empty card's width and the portrait preview's height.
++  if (nodeType === 'image') {
++    if (aspectRatio === '9:21') return { width: 420, height: 560 };
++    if (aspectRatio === '1:2') return { width: 420, height: 480 };
++    if (aspectRatio === '4:5') return { width: 420, height: 360 };
++  }
+   if (nodeType === 'image' || nodeType === 'video' || nodeType === 'editor') {
+     if (aspectRatio === '9:16') return { width: 312, height: 555 };
+     if (aspectRatio === '2:3') return { width: 336, height: 504 };
+diff --git a/tests/canvas-ports-graph.test.ts b/tests/canvas-ports-graph.test.ts
+index e523e93..36c0c06 100644
+--- a/tests/canvas-ports-graph.test.ts
++++ b/tests/canvas-ports-graph.test.ts
+@@ -32,6 +32,7 @@ import {
+   type PromptMentionRef,
+ } from '../shared/prompt-mentions.ts';
+ import type { CanvasEdge, CanvasNode, NodeStatus, NodeType, WorkflowTemplate } from '../shared/types.ts';
++import { resolveMediaStageLayout } from '../shared/media-node-layout.ts';
+ import { ProjectStore } from '../server/projects/store.ts';
+ import { BUILTIN_WORKFLOW_TEMPLATES, TemplateStore } from '../server/projects/templates.ts';
+ import { makeValidPng, VALID_MP3_BUFFER, VALID_MP4_BUFFER } from './fixtures/media.ts';
+@@ -759,6 +760,17 @@ describe('shared/canvas-graph', () => {
+     assert.equal(hasOverlappingNodes(fixedWide.nodes, wideMeasured), false);
+   });
+ 
++  for (const [aspectRatio, width, height] of [['9:21', 624, 1456], ['1:2', 720, 1440], ['4:5', 896, 1120]] as const) {
++    it(`leaves room for ${aspectRatio} previews when batch layout runs before generation`, () => {
++      const pair = [makeNode('a', 'image', { x: 100, y: 100 }), makeNode('b', 'image', { x: 440, y: 100 })];
++      for (const node of pair) node.data.aspectRatio = aspectRatio;
++      const { nodes } = ensureNonOverlappingLayout(pair, []);
++      const stage = resolveMediaStageLayout({ aspectRatio, asset: { width, height } });
++      const measured = { width: stage.width, height: stage.width * height / width };
++      assert.equal(hasOverlappingNodes(nodes, { a: measured, b: measured }), false);
++    });
++  }
++
+   it('offsets consecutive manually added nodes so they never stack on top of each other', () => {
+     const center = { x: 240, y: 120 };
+     const firstPos = computeNonOverlappingPosition([], center, 'image', {}, '9:16');
