@@ -178,14 +178,18 @@ export function VoiceDock({ position, compact, orbClass = '', onExpand, children
     place();
     const observer = new MutationObserver((records) => {
       const root = hudRootRef.current;
-      if (records.every((rec) => root?.contains(rec.target))) return;
-      schedule();
+      const layoutChanged = records.some(({ target, attributeName }) => {
+        if (root?.contains(target)) return false;
+        // Panel splitters change width without a window resize. Ignore scrollbar and progress updates.
+        return attributeName !== 'aria-valuenow' || (target instanceof Element && target.matches('[role="separator"]'));
+      });
+      if (layoutChanged) schedule();
     });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state'],
+      attributeFilter: ['class', 'hidden', 'aria-expanded', 'data-state', 'aria-valuenow'],
     });
     window.addEventListener('resize', schedule);
     return () => {

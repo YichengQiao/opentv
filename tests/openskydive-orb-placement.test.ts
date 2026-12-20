@@ -154,6 +154,18 @@ describe('OpenSkydive compact orb default placement', () => {
         assert.deepEqual(await overlaps(`resized canvas+agent ${width}x${height}`), []);
       }
 
+      // Resizing a docked panel does not resize the window. Move its edge across the orb.
+      const splitter = '[data-testid="workspace-agent-splitter"]';
+      await page.focus(splitter);
+      await page.keyboard.press('End');
+      await page.waitForFunction(selector => {
+        const el = document.querySelector(selector);
+        return el && el.getAttribute('aria-valuenow') === el.getAttribute('aria-valuemax');
+      }, {}, splitter);
+      assert.deepEqual(await overlaps('canvas, agent maximized'), []);
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await overlaps('canvas, agent width reset'), []);
+
       // Collapsing the Agent panel frees the corner again.
       await page.click(panel + ' [aria-label="收起对话面板"]');
       await page.waitForFunction(
