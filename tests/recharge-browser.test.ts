@@ -657,6 +657,7 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   pollPage.setDefaultTimeout(8000);
   await pollPage.setRequestInterception(true);
   let pollPaymentStatus: 'awaiting_payment' | 'expired' | 'paid' | 'error_503' = 'expired';
+  const statusPath = '/api/billing/recharge/11111111-2222-4333-8444-555555555577';
   let statusPollCount = 0;
   pollPage.on('request', req => {
     const target = new URL(req.url());
@@ -679,7 +680,7 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
         checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_poll_test',
       });
     }
-    if (target.pathname === '/api/billing/recharge/11111111-2222-4333-8444-555555555577' && req.method() === 'GET') {
+    if (target.pathname === statusPath && req.method() === 'GET') {
       statusPollCount += 1;
       if (pollPaymentStatus === 'error_503') {
         return void respond({ error: 'wallet_unavailable' }, 503);
@@ -721,13 +722,20 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await pollPage.waitForSelector('.tv-wallet strong');
   await pollPage.waitForSelector('.tv-packs .tv-pay:not(:disabled)');
 
+  async function returnFromCheckout(expectedChecks: number) {
+    await webPage.bringToFront();
+    await Promise.all([
+      pollPage.waitForResponse(response => response.url() === url + statusPath && statusPollCount === expectedChecks),
+      pollPage.bringToFront(),
+    ]);
+    // Allow extra polls or a delayed-credit toast to surface after the last expected response.
+    await pollPage.waitForNetworkIdle({ idleTime: 120 });
+  }
+
   // Expired order stops polling on first check with no toast.
   await pollPage.click('.tv-packs .tv-pay');
   await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
-  await webPage.bringToFront();
-  await pollPage.bringToFront();
-  await pollPage.waitForFunction(() => true);
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await returnFromCheckout(1);
   assert.equal(statusPollCount, 1);
   assert.equal(await pollPage.$('.otv-toast'), null);
 
@@ -737,10 +745,7 @@ test('Pricing stashes pending amount while signed out and resumes in native or w
   await pollPage.evaluate(() => { delete document.documentElement.dataset.opened; });
   await pollPage.click('.tv-packs .tv-pay');
   await pollPage.waitForFunction(() => document.documentElement.dataset.opened === 'https://checkout.stripe.com/c/pay/cs_poll_test');
-  await webPage.bringToFront();
-  await pollPage.bringToFront();
-  await pollPage.waitForFunction(() => true);
-  await new Promise(resolve => setTimeout(resolve, 220));
+  await returnFromCheckout(5);
   assert.equal(statusPollCount, 5); // immediate on focus + 5s + 15s + 30s + 60s
   assert.equal(await pollPage.$('.otv-toast'), null);
 
