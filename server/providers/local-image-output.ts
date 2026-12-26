@@ -7,7 +7,12 @@ export function invalidLocalImage(buffer: Buffer) {
   // Check the prefix without requiring a specific codec or rejecting SVG markup.
   const prefix = buffer.toString('utf8', 0, 512).trimStart();
   if (prefix.includes('\0')) return false;
-  const content = prefix.replace(/^<\?xml[^>]*>\s*/i, '').replace(/^<!--[\s\S]*?-->\s*/, '');
+  let content = prefix.replace(/^<\?xml[^>]*>\s*/i, '');
+  while (content.startsWith('<!--')) {
+    const end = content.indexOf('-->', 4);
+    if (end < 0) break;
+    content = content.slice(end + 3).trimStart();
+  }
   return /^(?:\{|\[|<!doctype\s+html\b|<(?:html|head|body|title|h[1-6]|error)\b)/i.test(content);
 }
 

@@ -23,7 +23,7 @@ for (const engine of ['sglang', 'tela'] as const) {
     const first = makeValidPng(0, 255, 0);
     const encoded = { b64_json: first.toString('base64') };
     let data: unknown = [];
-    let download: Buffer = Buffer.from('\uFEFF <!-- gateway --> <!DOCTYPE html><html>private-detail</html>');
+    let download: Buffer = Buffer.from('\uFEFF <!-- proxy --> <!-- gateway --> <!DOCTYPE html><html>private-detail</html>');
     const server = createServer((req, res) => {
       req.resume();
       if (req.url === '/frame.png') return res.writeHead(200, { 'Content-Type': 'image/png' }).end(download);

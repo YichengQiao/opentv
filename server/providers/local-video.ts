@@ -38,7 +38,7 @@ import {
   type ComfyPromptResponse,
   comfyPromptNodeLabel,
   extractComfyOutputs,
-  matchingComfyMime,
+  collectComfyOutputs,
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
@@ -490,7 +490,7 @@ async function runComfyPromptAndDownload(opts: {
 
   // Cancellation needs the raw 404/405 status even for image jobs.
   const job = { baseUrl: opts.baseUrl, promptId, headers, signal: opts.signal, request: fetch };
-  let outputItems: ComfyHistoryOutputItem[] = await withComfyPromptCancellation(job, async onTimeout => {
+  const outputItems: ComfyHistoryOutputItem[] = await withComfyPromptCancellation(job, async onTimeout => {
     await opts.onProgress?.(`Queued local job ${promptId}...`);
     const deadline = Date.now() + 15 * 60_000;
     let pollDelayMs = 150;
@@ -522,54 +522,27 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
-  // History may include the original input and intermediate previews for both images and videos.
-  // Keep batch order and download previews only if no saved output succeeds.
-  const candidates = outputItems.filter(item => item.type !== 'input');
-  const previews = candidates.filter(item => item.type === 'temp');
-  const firstPreview = previews[0];
-  outputItems = [...candidates.filter(item => item.type !== 'temp'), ...previews];
-
-  const outputs: LocalMediaOutput[] = [];
-  let formalDownloadFailure: Error | undefined, invalidFormalOutput: Error | undefined, tempDownloadFailure: Error | undefined;
-  for (const item of outputItems) {
-    if (item === firstPreview && outputs.length) break;
-    const filename = item.filename, itemType = item.type || 'output', isPreview = itemType !== 'output';
+  const outputs = await collectComfyOutputs(outputItems, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
-      filename,
+      filename: item.filename,
       subfolder: item.subfolder || '',
-      type: itemType,
+      type: item.type || 'output',
     });
-    const viewUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    let buffer: Buffer, header: string | null;
-    try {
-      const viewRes = await fetch(viewUrl, {
-        method: 'GET',
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
-      });
-      if (!viewRes.ok) {
-        await viewRes.body?.cancel();
-        throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
-      }
-      header = viewRes.headers.get('content-type');
-      buffer = Buffer.from(await viewRes.arrayBuffer());
-    } catch (error) {
-      // A temporary preview can expire or disconnect independently of the result.
-      opts.signal?.throwIfAborted();
-      if (!(error instanceof Error)) throw error;
-      if (isPreview) tempDownloadFailure ??= error; else formalDownloadFailure ??= error;
-      continue;
+    const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
+    const viewRes = await fetch(sourceUrl, {
+      method: 'GET',
+      headers: buildAuthHeaders(opts.apiKey),
+      signal: withTimeout(opts.signal, 120_000),
+    });
+    if (!viewRes.ok) {
+      await viewRes.body?.cancel();
+      throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
     }
-    const mimeType = matchingComfyMime(buffer, header, filename, opts.preferImages);
-    const declaredTarget = matchingComfyMime(Buffer.from([0]), null, filename, opts.preferImages) || matchingComfyMime(Buffer.from([0]), header, '', opts.preferImages);
-    if (!mimeType) { if (!isPreview && (declaredTarget || !matchingComfyMime(buffer, header, filename, !opts.preferImages))) invalidFormalOutput ??= new Error('Invalid local output media'); continue; }
-    outputs.push({ buffer, mimeType, sourceUrl: viewUrl });
-  }
-  if (!outputs.length) {
-    if (formalDownloadFailure) throw formalDownloadFailure; if (invalidFormalOutput) throw Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID', cause: invalidFormalOutput }); if (tempDownloadFailure) throw tempDownloadFailure;
-    const kind = opts.preferImages ? 'image' : 'video'; throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), { code: 'LOCAL_OUTPUT_INVALID' });
-  }
-  await opts.onProgress?.('Local generation complete'); return { outputs, predictionId: promptId };
+    const header = viewRes.headers.get('content-type');
+    return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
+  });
+  await opts.onProgress?.('Local generation complete');
+  return { outputs, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {

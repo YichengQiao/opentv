@@ -121,10 +121,67 @@ function comfyOutputMime(buffer: Buffer, header: string | null, filename: string
   return label;
 }
 
-export function matchingComfyMime(buffer: Buffer, header: string | null, filename: string, image = false) {
+function matchingComfyMime(buffer: Buffer, header: string | null, filename: string, image = false) {
   if (image ? invalidLocalImage(buffer) : isVideoErrorDocument(buffer)) return;
   const mime = comfyOutputMime(buffer, header, filename);
   // Animated GIF is also a video output format in ComfyUI.
   if (mime === 'image/gif') return mime;
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
+}
+
+// A mixed graph may have independent video outputs. A failed image can also lack an extension.
+function couldBeImage(filename: string, header: string | null) {
+  return !inferMimeTypeFromFilename(filename).startsWith('video/') && !header?.trim().toLowerCase().startsWith('video/');
+}
+
+// Preview files can expire independently. Only fall back to them if no saved result succeeded.
+export async function collectComfyOutputs(
+  items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
+  download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
+) {
+  const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
+  const previews = items.filter(item => item.type === 'temp');
+  let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
+  for (const batch of [saved, previews]) {
+    const outputs = [];
+    let missingImage: Error | undefined;
+    for (const item of batch) {
+      const { filename } = item;
+      let file;
+      try {
+        file = await download(item);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!(error instanceof Error)) throw error;
+        if (batch === previews) previewError ??= error;
+        else {
+          downloadError ??= error;
+          if (image && couldBeImage(filename, null)) missingImage ??= error;
+        }
+        continue;
+      }
+      const { buffer, header, sourceUrl } = file;
+      const mimeType = matchingComfyMime(buffer, header, filename, image);
+      if (mimeType) {
+        outputs.push({ buffer, mimeType, sourceUrl });
+        continue;
+      }
+      if (batch === previews) continue;
+      const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
+        || matchingComfyMime(Buffer.from([0]), header, '', image);
+      if (!declared && matchingComfyMime(buffer, header, filename, !image)) continue;
+      invalidOutput ??= Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
+      if (image && (declared || (couldBeImage(filename, header) && invalidLocalImage(buffer)))) missingImage ??= invalidOutput;
+    }
+    if (outputs.length) {
+      // The saver numbers files by position. Dropping a failed image would shift later frames.
+      if (missingImage) throw missingImage;
+      return outputs;
+    }
+  }
+  if (downloadError) throw downloadError;
+  if (invalidOutput) throw invalidOutput;
+  if (previewError) throw previewError;
+  const kind = image ? 'image' : 'video';
+  throw Object.assign(new Error(`Local generation completed without usable ${kind} output`), { code: 'LOCAL_OUTPUT_INVALID' });
 }

@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+import { makeValidPng } from './fixtures/media.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
@@ -205,6 +206,39 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
   const result = await generateLocalImage({ baseUrl, notes: 'engine=freevideo', model: 'local/minimax-h3-image', prompt: 'blue' });
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
 });
+
+for (const [engine, slot] of [['comfyui', 1], ['freevideo', 0]] as const) {
+  it(engine + ' leaves all saved frames intact when a failed image would shift the batch', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-batch-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].map(name => join(dir, name));
+    const previous = paths.map((_, i) => makeValidPng(0, 0, i + 1));
+    await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+    const frames = paths.map((_, i) => makeValidPng(i + 1, 0, 0));
+    const files: Candidate[] = frames.map((frame, i) => [i + '.png', frame, 'image/png', 200, 'output']);
+    if (engine === 'freevideo') files[slot] = ['unlabelled', frames[slot], 'application/octet-stream', 200, 'output'];
+    files.push(['preview.png', png, 'image/png', 200, 'temp']);
+    const { baseUrl } = await workflow(t, files);
+    const service = new ProviderService(join(dir, 'config.json'));
+    const providerId = 'local-minimax-h3';
+    await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+      baseUrl, notes: 'engine=' + engine });
+    const run = () => service.generateImage({
+      providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath: paths[0],
+    });
+    const saved = () => Promise.all(paths.map(path => readFile(path)));
+    files[slot][1] = Buffer.from('{"error":"private-detail"}');
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await saved(), previous);
+    files[slot][1] = frames[slot];
+    files[slot][3] = 502;
+    await assert.rejects(run(), /HTTP 502/);
+    assert.deepEqual(await saved(), previous);
+    files[slot][3] = 200;
+    await run();
+    assert.deepEqual(await saved(), frames);
+  });
+}
 
 it('retains SVG image outputs with an XML declaration', async t => {
   const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>');
