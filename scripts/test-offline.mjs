@@ -28,6 +28,13 @@ const HEAVY_3D_FILES = new Set([
 // Distribute long files across shards before the ordinary alphabetical tail.
 // Keep catalog and balance away from the much longer workspace model suite.
 const SLOW_TEST_ORDER = new Map([
+  // Pair long Node suites so changes to the file list cannot put both restart matrices on one shard.
+  'tests/image-batch-crash.test.ts',
+  'tests/video-batch-crash.test.ts',
+  'tests/projects-location.test.ts',
+  'tests/cli-library.test.ts',
+  'tests/media-retry-clear.test.ts',
+  'tests/project-migration.test.ts',
   'tests/director3d-recording.test.ts',
   'tests/opendesign-workspace-model-guard.test.ts',
   'tests/opendesign-workspace-balance.test.ts',
@@ -62,8 +69,8 @@ function isBrowserTest(file) {
 }
 
 const shard = process.argv.find(arg => arg.startsWith('--shard='));
-if (shard && (!browserOnly || !/^--shard=[12]\/2$/.test(shard))) {
-  throw new Error('Expected --browser-only with --shard=1/2 or --shard=2/2');
+if (shard && (browserOnly === skipBrowserTests || !/^--shard=[12]\/2$/.test(shard))) {
+  throw new Error('Use --shard=1/2 or --shard=2/2 with --browser-only or OPENTV_SKIP_BROWSER_TESTS=1');
 }
 
 const files = globSync('tests/**/*.test.ts')

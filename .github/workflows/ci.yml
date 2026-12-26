@@ -418,14 +418,14 @@ jobs:
         if: needs.scope.outputs.run_core == 'false' && needs.scope.outputs.run_guidance == 'true'
         run: node --experimental-strip-types --test tests/repo-guidance.test.ts
 
-      - name: Run offline Node tests
+      - name: Run offline Node tests (1/2)
         if: needs.scope.outputs.run_core != 'false'
         timeout-minutes: 15
-        env:
+        env: &node-test-env
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
           OPENTV_SKIP_BROWSER_TESTS: '1'
           OPENTV_TEST_CONCURRENCY: '6'
-        run: npm run test:offline
+        run: npm run test:offline -- --shard=1/2
       - name: Desktop checks
         if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.scope.outputs.run_desktop != 'false' }}
         run: |
@@ -508,7 +508,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/offline-history
         with:
-          suite: core
+          suite: node-1
       - name: Upload core test log
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -536,6 +536,46 @@ jobs:
             fi
           done
           exit "$failed"
+
+  # The first shard shares the core checkout. Only repeat test setup for the second.
+  node_tests:
+    name: Offline Node tests (2/2)
+    needs: scope
+    if: needs.scope.outputs.run_core != 'false'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *setup-node
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: *npm-cache-key
+          restore-keys: npm-linux-v1-
+      - run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+      - name: Ensure FFmpeg is available
+        run: *ensure-ffmpeg
+      - name: Run offline Node tests (2/2)
+        timeout-minutes: 15
+        env: *node-test-env
+        run: npm run test:offline -- --shard=2/2
+      - name: Report offline test history
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/offline-history
+        with:
+          suite: node-2
+      - name: Upload Node diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: node-2-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   browser:
     name: Browser tests (${{ matrix.shard }}/2)
@@ -618,7 +658,7 @@ jobs:
     name: OpenTV checks
     permissions:
       actions: read
-    needs: [scope, core, browser]
+    needs: [scope, core, node_tests, browser]
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.draft != true) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -627,10 +667,17 @@ jobs:
         env:
           SCOPE: ${{ needs.scope.result }}
           CORE: ${{ needs.core.result }}
+          NODE_TESTS: ${{ needs.node_tests.result }}
+          EXPECT_NODE: ${{ needs.scope.outputs.run_core != 'false' }}
           BROWSER: ${{ needs.browser.result }}
           EXPECT_BROWSER: ${{ needs.scope.outputs.run_core != 'false' && needs.scope.outputs.run_browser != 'false' }}
         run: |
           [[ "$SCOPE" == success && "$CORE" == success ]]
+          if [[ "$EXPECT_NODE" == true ]]; then
+            [[ "$NODE_TESTS" == success ]]
+          else
+            [[ "$NODE_TESTS" == skipped ]]
+          fi
           if [[ "$EXPECT_BROWSER" == true ]]; then
             [[ "$BROWSER" == success ]]
           else

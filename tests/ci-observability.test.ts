@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { parse } from 'yaml';
@@ -45,12 +46,37 @@ test('required checks support merge groups without sharing a Windows concurrency
     /merge_group.base_sha/);
 });
 
+test('both Node shards are required exactly when the core suite runs', () => {
+  const { core, node_tests, checks } = ci.jobs;
+  assert.ok(checks.needs.includes('node_tests'));
+  for (const [index, job] of [core, node_tests].entries()) {
+    const step = job.steps.find((s: Step) => s.run?.startsWith('npm run test:offline'));
+    assert.equal(step.run, 'npm run test:offline -- --shard=' + (index + 1) + '/2');
+    assert.equal(step.env.OPENTV_SKIP_BROWSER_TESTS, '1');
+    assert.equal(step['timeout-minutes'], 15);
+    assert.equal(step.if ?? job.if, "needs.scope.outputs.run_core != 'false'");
+  }
+  const gate = checks.steps[0];
+  assert.equal(gate.env.NODE_TESTS, '${{ needs.node_tests.result }}');
+  assert.equal(gate.env.EXPECT_NODE, "${{ needs.scope.outputs.run_core != 'false' }}");
+  for (const expected of ['true', 'false']) {
+    for (const result of ['success', 'failure', 'skipped', 'cancelled']) {
+      const inputs = 'SCOPE=success CORE=success EXPECT_BROWSER=false BROWSER=skipped\n' +
+        'EXPECT_NODE=' + expected + ' NODE_TESTS=' + result + '\n';
+      const run = spawnSync('bash', ['-e', '-s'], { input: inputs + gate.run });
+      assert.ifError(run.error);
+      assert.notEqual(run.status, null);
+      assert.equal(run.status === 0, result === (expected === 'true' ? 'success' : 'skipped'), expected + '/' + result);
+    }
+  }
+});
+
 test('CI reports duration and retains browser and agent recovery history after failed suites', () => {
   const checks = ci.jobs.checks;
   const trend = checks.steps.find((s: Step) => s.run?.includes('actions/workflows/ci.yml/runs'));
   assert.equal(trend?.['continue-on-error'], true);
   assert.equal(checks.permissions.actions, 'read');
-  for (const job of [ci.jobs.core, ci.jobs.browser, windows.jobs.windows, workflow('agent-models-test').jobs.test]) {
+  for (const job of [ci.jobs.core, ci.jobs.node_tests, ci.jobs.browser, windows.jobs.windows, workflow('agent-models-test').jobs.test]) {
     const history = job.steps.find((s: Step) => s.uses === './.github/actions/offline-history');
     assert.match(history.if, /!cancelled/);
     assert.equal(history['continue-on-error'], true);

@@ -57,6 +57,23 @@ test('browser files are excluded from Node and partitioned exactly once, includi
   for (const name of ['node', 'foo', 'bar']) assert.equal(box.attempts(name), 1);
 });
 
+test('Node shards cover every file once and propagate both assertions and timeouts', t => {
+  const box = sandbox(t);
+  box.fixture('working', '');
+  box.fixture('browser', '/* launchBrowser */ assert.fail();');
+  box.fixture('broken', 'assert.fail("deliberate assertion");');
+  box.fixture('stalled', 'return new Promise(resolve => setTimeout(resolve, 10_000));');
+  assert.notEqual(box.run('--shard=1/2').status, 0, 'a mixed pool cannot be sharded');
+  Object.assign(box.env, { OPENTV_SKIP_BROWSER_TESTS: '1', OPENTV_TEST_FILE_TIMEOUT_MS: '500' });
+  const results = [1, 2].map(n => box.run('--shard=' + n + '/2'));
+  const output = results.map(result => result.stdout).join('\n');
+  assert.match(output, /deliberate assertion/);
+  assert.match(output, /test timed out after 500ms/);
+  assert.doesNotMatch(output, /browser\.test\.ts/);
+  for (const result of results) assert.equal(result.status, 1, result.stderr);
+  for (const name of ['working', 'broken', 'stalled']) assert.equal(box.attempts(name), 1);
+});
+
 test('isolated retries report recovered files and never re-run healthy siblings', t => {
   const box = sandbox(t);
   // Windows runs the agent suite without an artifact directory.
