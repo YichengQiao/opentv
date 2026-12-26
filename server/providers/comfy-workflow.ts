@@ -63,13 +63,14 @@ export async function prepareComfyVideoWorkflow(
     return;
   }
   const graph = await readGraph(spec, 'OPENTV_LOCAL_H3_WORKFLOW', numbers);
-  const names = new Set<string>();
-  for (const node of Object.values(graph)) collectInputs(node.inputs, names);
-  const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
-  // A single legacy slot can be empty for text-only and first/last-frame shots.
-  const numbered = referenceCount > 1 || slots.some(name => name !== 'REF_IMAGE_1');
-  if (numbered && (slots.length !== referenceCount || slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1))))) {
-    throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs one slot per reference image, numbered from {{REF_IMAGE_1}} without gaps.');
+  // A shared graph may have an unused reference branch in frame or text mode.
+  if (referenceCount > 0) {
+    const names = new Set<string>();
+    for (const node of Object.values(graph)) collectInputs(node.inputs, names);
+    const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
+    if (slots.length !== referenceCount || slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)))) {
+      throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs one slot per reference image, numbered from {{REF_IMAGE_1}} without gaps.');
+    }
   }
   // Keep the checked graph in memory until the server assigns the upload names.
   return (vars: Record<string, string>, references: string[]) => {

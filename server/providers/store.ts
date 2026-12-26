@@ -1,7 +1,7 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import { assertVideoReferenceCount, preflightVideoReferenceCount, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
+import { assertVideoReferenceCount, preflightVideoReferenceCount, shouldCheckVideoReferences, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
@@ -3426,8 +3426,8 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         const checkVideoSpecs = modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
         const mixed = context.referenceReview || hasReferenceMedia(inputs?.references);
-        const checkRefs = context.mode === 'reference-to-video' && inputs && (inputs.referenceImages.length > 1 ||
-          (inputs.referenceImages.length === 1 && localH3Model(rawModel)?.modality === 'video'));
+        const checkRefs = context.mode === 'reference-to-video' && inputs &&
+          shouldCheckVideoReferences(providers, rawModel, data.providerId, inputs.referenceImages.length);
         if (type === 'video' && (checkRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
