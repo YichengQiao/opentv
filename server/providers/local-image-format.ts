@@ -12,6 +12,18 @@ const imageTypes = new Map([
   ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.png', 'image/png'], ['.webp', 'image/webp'], ['.gif', 'image/gif'],
 ]);
 
+function correctedUploadName(stem: string, extension: string) {
+  // Reserve space for the new extension and truncate only at code point boundaries.
+  let remaining = 255 - Buffer.byteLength(extension);
+  let prefix = '';
+  for (const char of stem) {
+    remaining -= Buffer.byteLength(char);
+    if (remaining < 0) break;
+    prefix += char;
+  }
+  return prefix + extension;
+}
+
 export function localImageInput(buffer: Buffer, filename: string, declared?: string) {
   const { name, ext } = path.parse(filename);
   const fromName = imageTypes.get(ext.toLowerCase());
@@ -19,7 +31,7 @@ export function localImageInput(buffer: Buffer, filename: string, declared?: str
   const mimeType = localImageMime(buffer) ?? (hint === 'image/jpg' ? 'image/jpeg' : hint || fromName);
   if (mimeType && mimeType !== fromName) {
     const extension = [...imageTypes].find(([, type]) => type === mimeType)?.[0];
-    if (extension) filename = name + extension;
+    if (extension) filename = correctedUploadName(name, extension);
   }
   return { buffer, filename, mimeType: mimeType ?? 'image/png' };
 }

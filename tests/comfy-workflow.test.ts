@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -62,10 +62,26 @@ function backend(t: TestContext, video = false) {
   return { requests, prompts, uploads, filenames, mimeTypes };
 }
 
+const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
+
+test('ComfyUI keeps corrected frame names within 255 UTF-8 bytes without changing local files', async t => {
+  const { filenames, uploads } = backend(t, true);
+  const dir = await mkdtemp(join(tmpdir(), 'long-frames-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const image = join(dir, 'a'.repeat(251) + '.png');
+  const lastImage = join(dir, '界'.repeat(83) + 'é.png');
+  await writeFile(image, webp);
+  await writeFile(lastImage, webp);
+  await generateLocalVideo({ ...videoOptions, mode: 'first-last-frame', image, lastImage }, { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
+  assert.deepEqual(filenames, ['a'.repeat(250) + '.webp', '界'.repeat(83) + '.webp']);
+  assert.deepEqual(uploads, [webp, webp]);
+  assert.deepEqual(await readFile(image), webp);
+  assert.deepEqual(await readFile(lastImage), webp);
+});
+
 test('ComfyUI edits upload buffered references with their encoded formats and original bytes', async t => {
   const { filenames, mimeTypes, uploads } = backend(t);
   const jpeg = makeValidJpeg();
-  const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
   const edit = { 1: { class_type: 'CustomEdit', inputs: { text: '{{PROMPT}}', refs: ['{{REF_IMAGE_1}}', '{{REF_IMAGE_2}}'] } } };
   await generateLocalImage({ ...options, referenceImages: [jpeg, webp] }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) });
   assert.deepEqual(uploads, [jpeg, webp]);
