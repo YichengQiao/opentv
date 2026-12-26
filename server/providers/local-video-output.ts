@@ -1,6 +1,5 @@
-import { isUtf8 } from 'node:buffer';
+import { validateProviderMediaInput } from '../media/validate-media.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
-import { localImageMime } from './local-image-format.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
 function invalidVideoError(message = 'Local H3 returned an empty video file.') {
@@ -20,15 +19,17 @@ export function isVideoErrorDocument(buffer: Buffer) {
   return !prefix.includes('\0') && /^(?:\{|\[|<[a-z!?])/i.test(prefix);
 }
 
-function videoPayload(buffer: Buffer) {
+async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   requireVideoBytes(buffer);
-  // Even a generic binary response can contain a plain or JSON-quoted error.
-  // Real containers normally have binary control bytes near the start.
-  const binary = buffer.subarray(0, 4096).some(byte => byte < 32 && byte !== 9 && byte !== 10 && byte !== 13);
-  if (isVideoErrorDocument(buffer) || (!binary && isUtf8(buffer)) || localImageMime(buffer)) {
-    throw invalidVideoError('Local H3 returned non-video content.');
+  // A successful download can still contain audio, an error or a truncated clip.
+  try {
+    await validateProviderMediaInput(buffer, 'video', { signal, selfContained: true });
+  } catch {
+    signal?.throwIfAborted();
+    throw invalidVideoError('Local H3 returned an invalid video file.');
   }
-  return buffer;
+  signal?.throwIfAborted();
 }
 
 export interface LocalVideoJob {
@@ -47,7 +48,7 @@ function readVideoItems(job: LocalVideoJob) {
   const data = Array.isArray(job.data) ? job.data : [];
   for (const item of data) {
     if (typeof item?.b64_json === 'string' && item.b64_json) {
-      items.push({ buffer: videoPayload(Buffer.from(item.b64_json, 'base64')), mimeType: 'video/mp4' });
+      items.push({ buffer: Buffer.from(item.b64_json, 'base64'), mimeType: 'video/mp4' });
     } else if (typeof item?.url === 'string' && item.url.trim()) {
       items.push(item.url);
     }
@@ -80,6 +81,7 @@ export async function readDirectVideoOutputs(
   for (const video of videos) {
     signal?.throwIfAborted();
     if (typeof video !== 'string') {
+      await validateVideo(video.buffer, signal);
       outputs.push(video);
       continue;
     }
@@ -89,7 +91,7 @@ export async function readDirectVideoOutputs(
       await response.body?.cancel();
       throw localResponseError(response.status, `Failed to download ${engine} video (${response.status})`, 'output');
     }
-    outputs.push(await readLocalVideoDownload(response, url.href));
+    outputs.push(await readLocalVideoDownload(response, url.href, signal));
   }
   signal?.throwIfAborted();
   return outputs;
@@ -98,15 +100,16 @@ export async function readDirectVideoOutputs(
 const binaryVideoTypes = new Set([
   'application/octet-stream', 'application/x-octet-stream', 'binary/octet-stream', 'application/binary',
   'application/x-binary', 'application/mp4', 'application/ogg', 'application/x-matroska',
+  'application/download', 'application/x-download', 'application/force-download',
 ]);
 
-export async function readLocalVideoDownload(response: Response, sourceUrl: string) {
+export async function readLocalVideoDownload(response: Response, sourceUrl: string, signal?: AbortSignal) {
   const mimeType = response.headers.get('content-type')?.split(';')[0].trim() || 'video/mp4';
   if (!/^video\//i.test(mimeType) && !binaryVideoTypes.has(mimeType.toLowerCase())) {
     await response.body?.cancel();
     throw invalidVideoError('Local H3 returned an incompatible video content type.');
   }
-  const buffer = videoPayload(Buffer.from(await response.arrayBuffer()));
+  const buffer = Buffer.from(await response.arrayBuffer());
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
   if (response.status === 206) {
     const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
@@ -114,5 +117,6 @@ export async function readLocalVideoDownload(response: Response, sourceUrl: stri
       throw invalidVideoError('Local H3 returned an incomplete video download.');
     }
   }
+  await validateVideo(buffer, signal);
   return { buffer, mimeType, sourceUrl };
 }

@@ -590,7 +590,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
         throw localResponseError(contentRes.status, `SGLang video content download failed (HTTP ${contentRes.status})`, 'output');
       }
       return {
-        outputs: [await readLocalVideoDownload(contentRes, contentUrl)],
+        outputs: [await readLocalVideoDownload(contentRes, contentUrl, opts.signal)],
         predictionId: jobId,
       };
     }

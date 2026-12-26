@@ -377,7 +377,7 @@ export async function generateViaTelaVideo(
       if (!contentRes.ok) {
         throw localResponseError(contentRes.status, `Tela video content download failed (HTTP ${contentRes.status})`, 'output');
       }
-      const output = await readLocalVideoDownload(contentRes, contentUrl);
+      const output = await readLocalVideoDownload(contentRes, contentUrl, opts.signal);
       await cleanupJob(jobId);
       return {
         outputs: [output],

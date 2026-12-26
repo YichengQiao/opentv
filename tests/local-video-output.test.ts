@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
-import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
 
 test('video batches distinguish local downloads and stop between files on cancellation', async () => {
   const controller = new AbortController();
@@ -47,6 +47,12 @@ for (const engine of ['tela', 'sglang'] as const) {
     const valid = VALID_MP4_BUFFER.toString('base64');
     // An empty MP4 free box distinguishes the two clips without changing the frames.
     const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
+    const invalidDownloads = new Map([
+      ['/truncated', VALID_MP4_BUFFER.subarray(0, 32)],
+      ['/wav', VALID_WAV_BUFFER],
+      ['/utf16', Buffer.from('{"error":"private-detail"}', 'utf16le')],
+      ['/ansi', Buffer.from('\x1b[31mrender failed\x1b[0m')],
+    ]);
     let result: object = {};
     let polled: object = { data: [{ b64_json: '' }] };
     let content: 'empty' | 'html' | 'video' = 'empty';
@@ -63,6 +69,9 @@ for (const engine of ['tela', 'sglang'] as const) {
         return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
       }
       if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
+      if (route === 'GET /download') return res.writeHead(200, { 'Content-Type': 'application/download' }).end(VALID_MP4_BUFFER);
+      const invalid = invalidDownloads.get(req.url ?? '');
+      if (invalid) return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(invalid);
       if (route === 'GET /text.mp4') return res.writeHead(200, { 'Content-Type': 'Text/Plain; charset=utf-8' }).end('render failed');
       if (route === 'GET /json') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('"render failed"');
       if (route === 'GET /unlabelled') return res.end('render failed');
@@ -109,8 +118,9 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ video_url: '/error.mp4' }, ['GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/error.mp4'] }, ['GET /valid.mp4', 'GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/text.mp4'] }, ['GET /valid.mp4', 'GET /text.mp4']],
-      ...['/json', '/unlabelled', '/binary-error', '/quoted', '/audio', '/poster'].map(path =>
+      ...['/json', '/unlabelled', '/binary-error', '/quoted', '/audio', '/poster', ...invalidDownloads.keys()].map(path =>
         [{ outputs: ['/valid.mp4', path] }, ['GET /valid.mp4', 'GET ' + path]] as const),
+      [{ data: [{ b64_json: valid }, { b64_json: VALID_WAV_BUFFER.toString('base64') }] }, []],
       [{ data: [{ b64_json: valid }, { b64_json: Buffer.from('render failed').toString('base64') }] }, []],
       [{ outputs: ['/valid.mp4', '/partial.mp4'] }, ['GET /valid.mp4', 'GET /partial.mp4']],
       [{ outputs: ['/valid.mp4', ' ', '/other.mp4'] }, []],
@@ -155,6 +165,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ video_url: '/valid.mp4', outputs: ['/error.mp4'] }, ['GET /valid.mp4']],
       [{ data: [{ b64_json: valid }], outputs: ['/error.mp4'] }, []],
       [{ video_url: '/fallback' }, ['GET /fallback']],
+      [{ video_url: '/download' }, ['GET /download']],
       [{ outputs: ['/no-type'] }, ['GET /no-type']],
       [{ outputs: ['/full.mp4'] }, ['GET /full.mp4']],
       [{ data: [{}], video_url: '/valid.mp4' }, ['GET /valid.mp4']],
