@@ -2,6 +2,7 @@ import path from 'node:path';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
+import { invalidLocalImage } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
 function numericNodeId(id: unknown): id is string | number {
@@ -121,7 +122,7 @@ function comfyOutputMime(buffer: Buffer, header: string | null, filename: string
 }
 
 export function matchingComfyMime(buffer: Buffer, header: string | null, filename: string, image = false) {
-  if (!image && isVideoErrorDocument(buffer)) return;
+  if (image ? invalidLocalImage(buffer) : isVideoErrorDocument(buffer)) return;
   const mime = comfyOutputMime(buffer, header, filename);
   // Animated GIF is also a video output format in ComfyUI.
   if (mime === 'image/gif') return mime;

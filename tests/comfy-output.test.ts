@@ -184,6 +184,34 @@ it('retains valid media before and after an expired preview but reports download
   await assert.rejects(generateLocalVideo(await workflow(t, [expired])), /HTTP 404/);
 });
 
+it('keeps a saved frame when ComfyUI returns documents and still accepts a valid preview', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'comfy-still-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const saveToPath = join(dir, 'frame.png');
+  await writeFile(saveToPath, png);
+  const files: Candidate[] = [
+    ['frame.png', Buffer.from('<html>private-detail</html>'), 'image/png'],
+    ['preview.png', Buffer.from('{"error":"private-detail"}'), 'application/octet-stream', 200, 'temp'],
+  ];
+  const { baseUrl, notes } = await workflow(t, files);
+  const service = new ProviderService(join(dir, 'config.json'));
+  const providerId = 'local-minimax-h3';
+  await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true, baseUrl, notes });
+  await assert.rejects(service.generateImage({
+    providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath,
+  }), { code: 'LOCAL_OUTPUT_INVALID' });
+  assert.deepEqual(await readFile(saveToPath), png);
+  files[1][1] = png;
+  const result = await generateLocalImage({ baseUrl, notes: 'engine=freevideo', model: 'local/minimax-h3-image', prompt: 'blue' });
+  assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
+});
+
+it('retains SVG image outputs with an XML declaration', async t => {
+  const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>');
+  const result = await generateLocalImage(await workflow(t, [['art.svg', svg, 'image/svg+xml']]));
+  assert.deepEqual(result.outputs.map(o => o.buffer), [svg]);
+});
+
 it('keeps the previous clip when a ComfyUI video download returns an error document', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'comfy-video-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
