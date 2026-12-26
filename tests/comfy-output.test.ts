@@ -361,6 +361,73 @@ for (const [engine, generate, status] of [
   });
 }
 
+for (const [engine, generate, code] of [
+  ['comfyui', generateLocalVideo, 'local_video_backend_response'],
+  ['freevideo', generateLocalImage, 'local_image_backend_response'],
+] as const) {
+  it(engine + ' rejects unusable prompt replies before announcing or polling a job', async t => {
+    const calls: string[] = [], progress: string[] = [];
+    let reply = '';
+    const server = createServer((req, res) => {
+      req.resume();
+      if (req.url === '/object_info') return res.end(JSON.stringify({ FreeVideoGenerate: {}, SaveVideo: {} }));
+      calls.push(req.url!);
+      if (req.url === '/prompt') return res.end(reply);
+      res.writeHead(403).end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const baseUrl = 'http://127.0.0.1:' + address.port;
+    const invalidIds = [{}, ['private-input'], true, 0, -1, 1.5, '', '  ', '.', '..', '\ud800'];
+    for (reply of [...invalidIds.map(prompt_id => JSON.stringify({ prompt_id })),
+      '<html>private-input</html>', 'null', '{}', '']) {
+      calls.length = progress.length = 0;
+      await assert.rejects(generate({
+        baseUrl, notes: 'engine=' + engine, model: 'local-h3', prompt: 'blue',
+        onProgress: message => { progress.push(message); },
+      }), error => {
+        assert.deepEqual(calls, ['/prompt']);
+        assert.ok(error instanceof Error);
+        assert.doesNotMatch(error.message, /private-input/);
+        assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'backend_response');
+        return 'code' in error && error.code === code;
+      });
+      assert.ok(!progress.some(message => message.includes('Queued') || message.includes('private-input')));
+    }
+  });
+}
+
+it('retains numeric job IDs and accepts node warnings alongside a usable prompt ID', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path === '/prompt') return Response.json({ prompt_id: 42, node_errors: { 9: {} } });
+    if (path === '/history/42') return Response.json({ 42: { outputs: { 1: { images: [{ filename: 'out.png' }] } } } });
+    assert.equal(path, '/view');
+    return new Response(png);
+  });
+  const result = await generateLocalImage({ notes: 'engine=comfyui', model: 'local-h3', prompt: 'blue' });
+  assert.equal(result.predictionId, '42');
+  assert.deepEqual(calls, ['/prompt', '/history/42', '/view']);
+});
+
+it('preserves cancellation while reading a successful prompt response', async t => {
+  const controller = new AbortController();
+  const response = new Response();
+  t.mock.method(response, 'json', async () => {
+    controller.abort();
+    controller.signal.throwIfAborted();
+  });
+  t.mock.method(globalThis, 'fetch', async () => response);
+  await assert.rejects(generateLocalImage({
+    notes: 'engine=freevideo', model: 'local-h3', prompt: 'blue', signal: controller.signal,
+  }), error => error === controller.signal.reason);
+});
+
 it('keeps polling after a transient history failure without resubmitting the prompt', async t => {
   let submissions = 0;
   let polls = 0;

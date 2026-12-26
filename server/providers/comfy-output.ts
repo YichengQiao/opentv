@@ -14,6 +14,20 @@ export interface ComfyPromptResponse {
   node_errors?: Record<string, unknown>;
 }
 
+export async function readComfyPromptResponse(response: Response): Promise<ComfyPromptResponse> {
+  const body = await response.json().catch(error => {
+    // A gateway can return HTML with HTTP 200. Keep parser excerpts out of canvas errors.
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  });
+  // Keep positive numeric IDs compatible. History needs an encodable, non-empty path segment.
+  const id: unknown = body?.prompt_id;
+  const value = typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? String(id) : id;
+  const prompt_id = typeof value === 'string' && value.trim() && value !== '.' && value !== '..' && value.isWellFormed()
+    ? value : undefined;
+  return { prompt_id, error: body?.error, node_errors: body?.node_errors };
+}
+
 export function comfyPromptNodeLabel(result: ComfyPromptResponse | null) {
   const id = result?.error?.extra_info?.node_id;
   if (numericNodeId(id)) return '#' + id;

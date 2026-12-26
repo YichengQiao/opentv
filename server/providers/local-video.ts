@@ -34,7 +34,7 @@ import {
 } from './h3-tela.ts';
 import {
   type ComfyHistoryOutputItem,
-  type ComfyPromptResponse,
+  readComfyPromptResponse,
   comfyPromptNodeLabel,
   extractComfyOutputs,
   matchingComfyMime,
@@ -478,14 +478,14 @@ async function runComfyPromptAndDownload(opts: {
     body: JSON.stringify({ prompt: opts.workflow, client_id: clientId }),
     signal: withTimeout(opts.signal, 30_000),
   });
-  const promptJson = (await promptRes.json()) as ComfyPromptResponse;
+  const promptJson = await readComfyPromptResponse(promptRes);
   if (promptJson.error || (!promptJson.prompt_id && Object.keys(promptJson.node_errors ?? {}).length)) {
     if (!video) throw new LocalImageError('invalid_request');
     throw new video.LocalVideoError('invalid_request', undefined, comfyPromptNodeLabel(promptJson));
   }
   const promptId = promptJson.prompt_id;
   if (!promptId) {
-    throw new Error('Local server /prompt response missing prompt_id');
+    throw video ? new video.LocalVideoError('response') : new LocalImageError('backend_response');
   }
 
   // Cancellation needs the raw 404/405 status even for image jobs.
