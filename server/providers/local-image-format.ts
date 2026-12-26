@@ -13,8 +13,8 @@ const imageTypes = new Map([
 ]);
 
 function correctedUploadName(stem: string, extension: string) {
-  // Reserve space for the new extension and truncate only at code point boundaries.
-  let remaining = 255 - Buffer.byteLength(extension);
+  // ComfyUI adds " (n)" before the extension on collisions. Leave 15 of 255 bytes for it.
+  let remaining = 240 - Buffer.byteLength(extension);
   let prefix = '';
   for (const char of stem) {
     remaining -= Buffer.byteLength(char);

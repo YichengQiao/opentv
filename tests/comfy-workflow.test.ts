@@ -64,19 +64,25 @@ function backend(t: TestContext, video = false) {
 
 const webp = Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
 
-test('ComfyUI keeps corrected frame names within 255 UTF-8 bytes without changing local files', async t => {
+test('ComfyUI leaves room for collision suffixes on corrected frame names without changing local files', async t => {
   const { filenames, uploads } = backend(t, true);
   const dir = await mkdtemp(join(tmpdir(), 'long-frames-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const image = join(dir, 'a'.repeat(251) + '.png');
-  const lastImage = join(dir, '界'.repeat(83) + 'é.png');
-  await writeFile(image, webp);
-  await writeFile(lastImage, webp);
-  await generateLocalVideo({ ...videoOptions, mode: 'first-last-frame', image, lastImage }, { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
-  assert.deepEqual(filenames, ['a'.repeat(250) + '.webp', '界'.repeat(83) + '.webp']);
-  assert.deepEqual(uploads, [webp, webp]);
-  assert.deepEqual(await readFile(image), webp);
-  assert.deepEqual(await readFile(lastImage), webp);
+  const other = Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ9Y/+ByKi/wEA', 'base64');
+  for (const stem of ['a'.repeat(247), 'b'.repeat(251), '界'.repeat(83) + 'é']) {
+    const image = join(dir, stem + '.png'), lastImage = join(dir, stem + '.jpg');
+    await writeFile(image, webp);
+    await writeFile(lastImage, other);
+    await generateLocalVideo({ ...videoOptions, mode: 'first-last-frame', image, lastImage }, { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
+    for (const name of filenames.slice(-2)) {
+      assert.match(name, /^.+\.webp$/);
+      assert.ok(stem.startsWith(name.slice(0, -5)));
+      assert.ok(Buffer.byteLength(name.replace(/\.webp$/, ' (1).webp')) <= 255);
+    }
+    assert.deepEqual(uploads.slice(-2), [webp, other]);
+    assert.deepEqual(await readFile(image), webp);
+    assert.deepEqual(await readFile(lastImage), other);
+  }
 });
 
 test('ComfyUI edits upload buffered references with their encoded formats and original bytes', async t => {
