@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
-import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 test('video batches distinguish local downloads and stop between files on cancellation', async () => {
   const controller = new AbortController();
@@ -64,6 +64,13 @@ for (const engine of ['tela', 'sglang'] as const) {
       }
       if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
       if (route === 'GET /text.mp4') return res.writeHead(200, { 'Content-Type': 'Text/Plain; charset=utf-8' }).end('render failed');
+      if (route === 'GET /json') return res.writeHead(200, { 'Content-Type': 'application/json' }).end('"render failed"');
+      if (route === 'GET /unlabelled') return res.end('render failed');
+      if (route === 'GET /binary-error') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end('渲染失败');
+      if (route === 'GET /quoted') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end('"render failed"');
+      if (route === 'GET /audio') return res.writeHead(200, { 'Content-Type': 'audio/mpeg' }).end(Buffer.from([255, 251, 0, 1]));
+      if (route === 'GET /no-type') return res.end(VALID_MP4_BUFFER);
+      if (route === 'GET /poster') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(VALID_PNG_BUFFER);
       if (route === 'GET /partial.mp4' || route === 'GET /full.mp4') {
         const bytes = route === 'GET /partial.mp4' ? VALID_MP4_BUFFER.subarray(0, 32) : VALID_MP4_BUFFER;
         return res.writeHead(206, {
@@ -102,6 +109,9 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ video_url: '/error.mp4' }, ['GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/error.mp4'] }, ['GET /valid.mp4', 'GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/text.mp4'] }, ['GET /valid.mp4', 'GET /text.mp4']],
+      ...['/json', '/unlabelled', '/binary-error', '/quoted', '/audio', '/poster'].map(path =>
+        [{ outputs: ['/valid.mp4', path] }, ['GET /valid.mp4', 'GET ' + path]] as const),
+      [{ data: [{ b64_json: valid }, { b64_json: Buffer.from('render failed').toString('base64') }] }, []],
       [{ outputs: ['/valid.mp4', '/partial.mp4'] }, ['GET /valid.mp4', 'GET /partial.mp4']],
       [{ outputs: ['/valid.mp4', ' ', '/other.mp4'] }, []],
       [{ outputs: [null, '/other.mp4'] }, []],
@@ -127,7 +137,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       calls.length = 0;
       await assert.rejects(run(), error => {
         assert.equal((error as NodeJS.ErrnoException).code, 'LOCAL_OUTPUT_INVALID');
-        assert.doesNotMatch(String(error), /private-detail|render failed/);
+        assert.doesNotMatch(String(error), /private-detail|render failed|渲染失败/);
         assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'output');
         return true;
       });
@@ -145,6 +155,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ video_url: '/valid.mp4', outputs: ['/error.mp4'] }, ['GET /valid.mp4']],
       [{ data: [{ b64_json: valid }], outputs: ['/error.mp4'] }, []],
       [{ video_url: '/fallback' }, ['GET /fallback']],
+      [{ outputs: ['/no-type'] }, ['GET /no-type']],
       [{ outputs: ['/full.mp4'] }, ['GET /full.mp4']],
       [{ data: [{}], video_url: '/valid.mp4' }, ['GET /valid.mp4']],
       [{ data }, ['GET /v1/videos/job/content']],

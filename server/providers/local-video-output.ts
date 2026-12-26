@@ -1,4 +1,6 @@
+import { isUtf8 } from 'node:buffer';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
+import { localImageMime } from './local-image-format.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
 function invalidVideoError(message = 'Local H3 returned an empty video file.') {
@@ -19,10 +21,14 @@ export function isVideoErrorDocument(buffer: Buffer) {
 }
 
 function videoPayload(buffer: Buffer) {
-  if (isVideoErrorDocument(buffer)) {
-    throw invalidVideoError('Local H3 returned a document instead of a video.');
+  requireVideoBytes(buffer);
+  // Even a generic binary response can contain a plain or JSON-quoted error.
+  // Real containers normally have binary control bytes near the start.
+  const binary = buffer.subarray(0, 4096).some(byte => byte < 32 && byte !== 9 && byte !== 10 && byte !== 13);
+  if (isVideoErrorDocument(buffer) || (!binary && isUtf8(buffer)) || localImageMime(buffer)) {
+    throw invalidVideoError('Local H3 returned non-video content.');
   }
-  return requireVideoBytes(buffer);
+  return buffer;
 }
 
 export interface LocalVideoJob {
@@ -89,11 +95,16 @@ export async function readDirectVideoOutputs(
   return outputs;
 }
 
+const binaryVideoTypes = new Set([
+  'application/octet-stream', 'application/x-octet-stream', 'binary/octet-stream', 'application/binary',
+  'application/x-binary', 'application/mp4', 'application/ogg', 'application/x-matroska',
+]);
+
 export async function readLocalVideoDownload(response: Response, sourceUrl: string) {
   const mimeType = response.headers.get('content-type')?.split(';')[0].trim() || 'video/mp4';
-  if (/^text\//i.test(mimeType)) {
+  if (!/^video\//i.test(mimeType) && !binaryVideoTypes.has(mimeType.toLowerCase())) {
     await response.body?.cancel();
-    throw invalidVideoError('Local H3 returned text instead of a video.');
+    throw invalidVideoError('Local H3 returned an incompatible video content type.');
   }
   const buffer = videoPayload(Buffer.from(await response.arrayBuffer()));
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
