@@ -29,7 +29,7 @@ const videoTemplate = `{"1":{"class_type":"Video","inputs":{
   "size":"{{WIDTH}}x{{HEIGHT}}","label":"{{SEED}}","start":"{{FIRST_FRAME}}","end":"{{LAST_FRAME}}","ref":"{{REF_IMAGE_1}}"
 }}}`;
 
-function backend(t: TestContext, video = false) {
+function backend(t: TestContext, video = false, keepUploadName = false) {
   const requests: string[] = [];
   const prompts: unknown[] = [];
   const uploads: Buffer[] = [];
@@ -48,6 +48,7 @@ function backend(t: TestContext, video = false) {
       filenames.push(file.name);
       mimeTypes.push(file.type);
       uploads.push(Buffer.from(await file.arrayBuffer()));
+      if (keepUploadName) return Response.json({ name: file.name, subfolder: '' });
       const first = video ? 'start "{{LAST_FRAME}}".png' : 'ref "{{WIDTH}}".png';
       return Response.json({ name: uploads.length === 1 ? first : 'ref (1).png', subfolder: 'inputs' });
     }
@@ -89,11 +90,31 @@ test('ComfyUI leaves room for collision suffixes on corrected frame names withou
 });
 
 test('upload replies preserve nested relative names and server-assigned suffixes', async () => {
+  assert.equal(await readComfyUploadName(Response.json({ name: 'A:take.png' })), 'A:take.png');
   const name = 'take..2/  水面 (1) {{PROMPT}}.png';
   for (const subfolder of ['', null, '镜头 1/scene A', 'shots\\scene B']) {
     assert.equal(await readComfyUploadName(Response.json({ name, subfolder })), subfolder ? subfolder + '/' + name : name);
   }
 });
+
+for (const kind of ['image', 'video']) {
+  test('ComfyUI keeps a POSIX filename with a colon in the ' + kind + ' graph', {
+    skip: process.platform === 'win32' && 'Requires a colon in a local filename',
+  }, async t => {
+    const { prompts, filenames, uploads } = backend(t, kind === 'video', true);
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-frame-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const image = join(dir, 'A:take.png');
+    await writeFile(image, VALID_PNG_BUFFER);
+    const loader = { class_type: 'LoadImage', inputs: { image: kind === 'video' ? '{{FIRST_FRAME}}' : '{{REF_IMAGE_1}}' } };
+    const spec = JSON.stringify({ 1: loader, 2: { class_type: 'CLIPTextEncode', inputs: { text: '{{PROMPT}}' } } });
+    if (kind === 'video') await generateLocalVideo({ ...videoOptions, image }, { OPENTV_LOCAL_H3_WORKFLOW: spec });
+    else await generateLocalImage({ ...options, referenceImages: [image] }, { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: spec });
+    assert.deepEqual(filenames, ['A:take.png']);
+    assert.deepEqual(uploads, [VALID_PNG_BUFFER]);
+    assert.equal((prompts[0] as Record<string, { inputs: { image: string } }>)['1'].inputs.image, 'A:take.png');
+  });
+}
 
 for (const engine of ['comfyui', 'freevideo'] as const) {
   test(engine + ' stops on an unusable upload name before sending another image or queuing a prompt', async t => {
@@ -116,7 +137,10 @@ for (const engine of ['comfyui', 'freevideo'] as const) {
       { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) });
     const video = () => generateLocalVideo({ ...videoOptions, notes, mode: 'first-last-frame', image: webp, lastImage: VALID_PNG_BUFFER },
       { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
-    const invalidPaths = ['..', '../ref.png', 'shots/..', 'shots\\..\\ref.png', '/ref.png', 'C:\\ref.png', '\\\\host\\ref.png', '\ud800', 'bad\0'];
+    const invalidPaths = [
+      '..', '../ref.png', 'shots/..', 'shots\\..\\ref.png', '/ref.png', '\\ref.png',
+      'C:\\ref.png', 'A:/take.png', '\\\\host\\ref.png', '\ud800', 'bad\0',
+    ];
     const names = ['   ', '.', 'folder/', 'shots/.', 'shots\\', 'shots/  ', 7, true, ['private-input'], { filename: 'private-input' }, ...invalidPaths];
     const folders = [{ name: 'folder' }, ['inputs'], ...invalidPaths];
     for (reply of [

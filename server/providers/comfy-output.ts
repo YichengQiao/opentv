@@ -26,9 +26,9 @@ async function readComfyJson(response: Response) {
 }
 
 function isRelativeUploadPath(value: unknown): value is string {
-  // The server can use either path convention, regardless of the OpenTV host.
+  // Check both absolute path styles on every host. A colon alone is valid in a POSIX filename.
   return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
-    && !path.win32.parse(value).root && !value.split(/[\\/]/).includes('..');
+    && !path.win32.isAbsolute(value) && !value.split(/[\\/]/).includes('..');
 }
 
 export async function readComfyUploadName(response: Response) {
