@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
-import { readDirectVideoOutputs } from '../server/providers/local-video-output.ts';
+import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 
@@ -24,6 +24,16 @@ test('video batches distinguish local downloads and stop between files on cancel
   await assert.rejects(readDirectVideoOutputs({ outputs }, 'Tela', base, controller.signal, download),
     error => error === controller.signal.reason);
   assert.deepEqual(calls, [base + '/first.mp4', outputs[1]]);
+});
+
+test('a 206 video download must account for the entire file and match the received bytes', async () => {
+  const size = VALID_MP4_BUFFER.length;
+  for (const range of [undefined, 'bytes 0-31/*', 'bytes 1-32/33', 'bytes 0-31/100', `bytes 0-${size - 1}/${size}`]) {
+    const headers = new Headers();
+    if (range) headers.set('Content-Range', range);
+    const response = new Response(new Uint8Array(VALID_MP4_BUFFER.subarray(0, 32)), { status: 206, headers });
+    await assert.rejects(readLocalVideoDownload(response, 'clip.mp4'), { code: 'LOCAL_OUTPUT_INVALID' });
+  }
 });
 
 for (const engine of ['tela', 'sglang'] as const) {
@@ -53,6 +63,14 @@ for (const engine of ['tela', 'sglang'] as const) {
         return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
       }
       if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
+      if (route === 'GET /text.mp4') return res.writeHead(200, { 'Content-Type': 'Text/Plain; charset=utf-8' }).end('render failed');
+      if (route === 'GET /partial.mp4' || route === 'GET /full.mp4') {
+        const bytes = route === 'GET /partial.mp4' ? VALID_MP4_BUFFER.subarray(0, 32) : VALID_MP4_BUFFER;
+        return res.writeHead(206, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Range': `bytes 0-${bytes.length - 1}/${VALID_MP4_BUFFER.length}`,
+        }).end(bytes);
+      }
       if (route === 'GET /empty.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end();
       if (route === 'GET /error.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(' \n{"error":"private-detail"}');
       if (route === 'GET /fallback') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(VALID_MP4_BUFFER);
@@ -83,6 +101,8 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{}, ['GET /v1/videos/job/content'], 'html'],
       [{ video_url: '/error.mp4' }, ['GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/error.mp4'] }, ['GET /valid.mp4', 'GET /error.mp4']],
+      [{ outputs: ['/valid.mp4', '/text.mp4'] }, ['GET /valid.mp4', 'GET /text.mp4']],
+      [{ outputs: ['/valid.mp4', '/partial.mp4'] }, ['GET /valid.mp4', 'GET /partial.mp4']],
       [{ outputs: ['/valid.mp4', ' ', '/other.mp4'] }, []],
       [{ outputs: [null, '/other.mp4'] }, []],
       [{ outputs: ['/valid.mp4', { url: '/other.mp4' }] }, []],
@@ -107,7 +127,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       calls.length = 0;
       await assert.rejects(run(), error => {
         assert.equal((error as NodeJS.ErrnoException).code, 'LOCAL_OUTPUT_INVALID');
-        assert.doesNotMatch(String(error), /private-detail/);
+        assert.doesNotMatch(String(error), /private-detail|render failed/);
         assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'output');
         return true;
       });
@@ -125,6 +145,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       [{ video_url: '/valid.mp4', outputs: ['/error.mp4'] }, ['GET /valid.mp4']],
       [{ data: [{ b64_json: valid }], outputs: ['/error.mp4'] }, []],
       [{ video_url: '/fallback' }, ['GET /fallback']],
+      [{ outputs: ['/full.mp4'] }, ['GET /full.mp4']],
       [{ data: [{}], video_url: '/valid.mp4' }, ['GET /valid.mp4']],
       [{ data }, ['GET /v1/videos/job/content']],
       [{ outputs: [] }, ['GET /v1/videos/job/content']],

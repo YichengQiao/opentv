@@ -90,9 +90,18 @@ export async function readDirectVideoOutputs(
 }
 
 export async function readLocalVideoDownload(response: Response, sourceUrl: string) {
-  return {
-    buffer: videoPayload(Buffer.from(await response.arrayBuffer())),
-    mimeType: response.headers.get('content-type')?.split(';')[0]?.trim() || 'video/mp4',
-    sourceUrl,
-  };
+  const mimeType = response.headers.get('content-type')?.split(';')[0].trim() || 'video/mp4';
+  if (/^text\//i.test(mimeType)) {
+    await response.body?.cancel();
+    throw invalidVideoError('Local H3 returned text instead of a video.');
+  }
+  const buffer = videoPayload(Buffer.from(await response.arrayBuffer()));
+  // These requests fetch whole files. A 206 is usable only if it covers every byte.
+  if (response.status === 206) {
+    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
+    if (!range || Number(range[1]) !== buffer.length - 1 || Number(range[2]) !== buffer.length) {
+      throw invalidVideoError('Local H3 returned an incomplete video download.');
+    }
+  }
+  return { buffer, mimeType, sourceUrl };
 }
