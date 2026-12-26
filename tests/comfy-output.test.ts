@@ -19,14 +19,18 @@ beforeEach(t => { if ('mock' in t) isolateLocalWorkflows(t); });
 
 const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
-type Candidate = [filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated', type?: string | null];
+type Candidate = [
+  filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated',
+  type?: string | null, format?: string,
+];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
-  const outputs = Object.fromEntries(files.map(([filename], index) => [
-    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, ...(files[index][4] !== undefined ? { type: files[index][4] } : {}) }] },
+  const outputs = Object.fromEntries(files.map(([filename, , , , type, format], index) => [
+    index, { [filename.endsWith('.png') ? 'images' : 'videos']: [{ filename, type, format }] },
   ]));
   if (duplicate && files[0]) {
-    outputs.duplicate = { videos: [{ filename: files[0][0] }], gifs: [{ filename: files[0][0] }] };
+    const first = Object.values(outputs[0])[0];
+    outputs.duplicate = { videos: first, gifs: first };
   }
   const server = createServer((req, res) => {
     req.resume();
@@ -219,7 +223,7 @@ for (const [engine, type, slot] of [
     await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
     const frames = paths.map((_, i) => makeValidPng(i + 1, 0, 0));
     const files: Candidate[] = frames.map((frame, i) => [i + '.png', frame, 'image/png', 200, type]);
-    if (engine === 'freevideo') files[slot] = ['unlabelled', frames[slot], 'application/octet-stream', 200, type];
+    if (engine === 'freevideo') files[slot] = ['unlabelled', frames[slot], 'application/octet-stream', 200, type, 'application/octet-stream'];
     if (type === 'output') files.push(['preview.png', png, 'image/png', 200, 'temp']);
     const { baseUrl } = await workflow(t, files);
     const service = new ProviderService(join(dir, 'config.json'));
@@ -249,6 +253,13 @@ for (const engine of ['comfyui', 'freevideo']) {
   for (const extra of [
     ['metadata.json', Buffer.from('{"seed":42}'), 'application/json'],
     ['caption.TXT', Buffer.alloc(0), 'text/plain', 404],
+    ['clip.mkv', Buffer.alloc(0), undefined, 404, 'output', 'video/h264-mkv'],
+    ['extra.MKV', Buffer.alloc(0), undefined, 404],
+    ['clip.AVI', Buffer.alloc(0), undefined, 502],
+    ['sound.wav', Buffer.alloc(0), undefined, 404],
+    ['movie', Buffer.alloc(0), undefined, 404, 'output', 'video/h264-mkv'],
+    ['sound', Buffer.alloc(0), undefined, 502, 'output', 'audio/flac'],
+    ['track', Buffer.from('{"error":true}'), 'audio/wav'],
   ] satisfies Candidate[]) {
     it(engine + ' saves the PNG alongside ' + extra[0], async t => {
       const dir = await mkdtemp(join(tmpdir(), 'comfy-sidecar-'));
@@ -276,6 +287,8 @@ it('uses a complete preview batch when all saved images fail and previews includ
     ['first.png', frames[0], 'image/png', 200, 'temp'],
     ['metadata.json', Buffer.from('{"seed":42}'), 'application/json', 200, 'temp'],
     ['caption.txt', Buffer.alloc(0), 'text/plain', 404, 'temp'],
+    ['mix.opus', Buffer.alloc(0), undefined, 404, 'temp'],
+    ['render', Buffer.alloc(0), undefined, 502, 'temp', 'video/h264-mkv'],
     ['second.png', frames[1], 'image/png', 200, 'temp'],
   ]));
   assert.deepEqual(result.outputs.map(output => output.buffer), frames);

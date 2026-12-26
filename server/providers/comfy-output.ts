@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
@@ -129,11 +130,14 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
 }
 
-// A mixed graph can include metadata, captions and video. An unlabelled file may still be a frame.
-const sidecarExtensions = new Set(['.json', '.jsonl', '.txt', '.csv', '.xml', '.yaml', '.yml', '.log', '.srt', '.vtt']);
+const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
 
-function couldBeImage(filename: string, header: string | null) {
-  return !inferMimeTypeFromFilename(filename).startsWith('video/') && !header?.trim().toLowerCase().startsWith('video/');
+// ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
+function couldBeImage({ filename, format }: ComfyHistoryOutputItem) {
+  const kind = classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
+  if (kind) return kind === 'image';
+  // Keep unlabelled candidates in the batch so a failed download cannot shift later frames.
+  return !extraSidecars.has(path.extname(filename).toLowerCase());
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
@@ -149,7 +153,7 @@ export async function collectComfyOutputs(
     let missingImage: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
-      const checkImageSlot = image && !sidecarExtensions.has(path.extname(filename).toLowerCase());
+      const checkImageSlot = image && couldBeImage(item);
       let file;
       try {
         file = await download(item);
@@ -158,7 +162,7 @@ export async function collectComfyOutputs(
         if (!(error instanceof Error)) throw error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
-        if (checkImageSlot && couldBeImage(filename, null)) missingImage ??= error;
+        if (checkImageSlot) missingImage ??= error;
         continue;
       }
       const { buffer, header, sourceUrl } = file;
@@ -172,7 +176,8 @@ export async function collectComfyOutputs(
       if (!declared && matchingComfyMime(buffer, header, filename, !image)) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       if (batch === saved) invalidOutput ??= error;
-      if (checkImageSlot && (declared || (couldBeImage(filename, header) && invalidLocalImage(buffer)))) missingImage ??= error;
+      const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
+      if (checkImageSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingImage ??= error;
     }
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed image would shift later frames.
