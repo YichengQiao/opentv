@@ -5,6 +5,7 @@ import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
+import { fixedImageRatios } from '../../shared/image-ratios.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
@@ -282,19 +283,11 @@ function computeDimensions(
   const shortSide = resolution === '480p' ? 480 : resolution === '1080p' ? 1080 : 720;
   const round = (n: number) => Math.max(256, Math.round(n / multiple) * multiple);
 
-  switch (aspectRatio) {
-    case '9:16':
-      return { width: round(shortSide), height: round((shortSide * 16) / 9) };
-    case '1:1':
-      return { width: round(shortSide), height: round(shortSide) };
-    case '4:3':
-      return { width: round((shortSide * 4) / 3), height: round(shortSide) };
-    case '3:4':
-      return { width: round(shortSide), height: round((shortSide * 4) / 3) };
-    case '16:9':
-    default:
-      return { width: round((shortSide * 16) / 9), height: round(shortSide) };
-  }
+  // Only scale fixed canvas ratios. Auto and unknown values keep the landscape default.
+  const ratio = aspectRatio === '2.39:1' ? aspectRatio : fixedImageRatios.find(r => r === aspectRatio) ?? '16:9';
+  const [width, height] = ratio.split(':').map(Number);
+  const scale = shortSide / Math.min(width, height);
+  return { width: round(width * scale), height: round(height * scale) };
 }
 
 async function resolveInputMedia(
