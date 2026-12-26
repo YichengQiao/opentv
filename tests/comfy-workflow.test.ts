@@ -11,6 +11,7 @@ import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'j
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+import { readComfyUploadName } from '../server/providers/comfy-output.ts';
 import { generateLocalImage, generateLocalVideo, listLocalVideoModels } from '../server/providers/local-video.ts';
 import { makeValidJpeg, makeValidPng, VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
@@ -87,6 +88,13 @@ test('ComfyUI leaves room for collision suffixes on corrected frame names withou
   }
 });
 
+test('upload replies preserve nested relative names and server-assigned suffixes', async () => {
+  const name = 'take..2/  水面 (1) {{PROMPT}}.png';
+  for (const subfolder of ['', null, '镜头 1/scene A', 'shots\\scene B']) {
+    assert.equal(await readComfyUploadName(Response.json({ name, subfolder })), subfolder ? subfolder + '/' + name : name);
+  }
+});
+
 for (const engine of ['comfyui', 'freevideo'] as const) {
   test(engine + ' stops on an unusable upload name before sending another image or queuing a prompt', async t => {
     const notes = 'engine=' + engine;
@@ -108,8 +116,9 @@ for (const engine of ['comfyui', 'freevideo'] as const) {
       { OPENTV_LOCAL_H3_IMAGE_EDIT_WORKFLOW: JSON.stringify(edit) });
     const video = () => generateLocalVideo({ ...videoOptions, notes, mode: 'first-last-frame', image: webp, lastImage: VALID_PNG_BUFFER },
       { OPENTV_LOCAL_H3_WORKFLOW: videoTemplate });
-    const names = ['   ', '.', '..', 'folder/', 7, true, ['private-input'], { filename: 'private-input' }, '\ud800', 'bad\0.png'];
-    const folders = [{ name: 'folder' }, ['inputs'], '\ud800', 'bad\0'];
+    const invalidPaths = ['..', '../ref.png', 'shots/..', 'shots\\..\\ref.png', '/ref.png', 'C:\\ref.png', '\\\\host\\ref.png', '\ud800', 'bad\0'];
+    const names = ['   ', '.', 'folder/', 'shots/.', 'shots\\', 'shots/  ', 7, true, ['private-input'], { filename: 'private-input' }, ...invalidPaths];
+    const folders = [{ name: 'folder' }, ['inputs'], ...invalidPaths];
     for (reply of [
       ...names.map(name => JSON.stringify({ name })),
       ...folders.map(subfolder => JSON.stringify({ name: 'private-input.png', subfolder })),

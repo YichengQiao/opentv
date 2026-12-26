@@ -25,6 +25,12 @@ async function readComfyJson(response: Response) {
   });
 }
 
+function isRelativeUploadPath(value: unknown): value is string {
+  // The server can use either path convention, regardless of the OpenTV host.
+  return typeof value === 'string' && value.isWellFormed() && !value.includes('\0')
+    && !path.win32.parse(value).root && !value.split(/[\\/]/).includes('..');
+}
+
 export async function readComfyUploadName(response: Response) {
   if (!response.ok) {
     await response.body?.cancel();
@@ -34,9 +40,9 @@ export async function readComfyUploadName(response: Response) {
   const name: unknown = upload?.name;
   const folder: unknown = upload?.subfolder;
   // Validate without trimming the server-assigned name. A queued graph must use it verbatim.
-  if (typeof name !== 'string' || !name.isWellFormed() || name.includes('\0')) return;
-  if (!name.trim() || name === '.' || name === '..' || name.endsWith('/')) return;
-  if (folder != null && (typeof folder !== 'string' || !folder.isWellFormed() || folder.includes('\0'))) return;
+  if (!isRelativeUploadPath(name) || (folder != null && !isRelativeUploadPath(folder))) return;
+  const leaf = name.split(/[\\/]/).at(-1);
+  if (!leaf?.trim() || leaf === '.') return;
   return folder ? `${folder}/${name}` : name;
 }
 
