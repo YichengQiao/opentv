@@ -17,12 +17,31 @@ export interface ComfyPromptResponse {
   node_errors?: Record<string, unknown>;
 }
 
-export async function readComfyPromptResponse(response: Response): Promise<ComfyPromptResponse> {
-  const body = await response.json().catch(error => {
+async function readComfyJson(response: Response) {
+  return response.json().catch(error => {
     // A gateway can return HTML with HTTP 200. Keep parser excerpts out of canvas errors.
     if (error instanceof SyntaxError) return null;
     throw error;
   });
+}
+
+export async function readComfyUploadName(response: Response) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw localResponseError(response.status, `ComfyUI /upload/image failed (HTTP ${response.status})`, 'input');
+  }
+  const upload = await readComfyJson(response);
+  const name: unknown = upload?.name;
+  const folder: unknown = upload?.subfolder;
+  // Validate without trimming the server-assigned name. A queued graph must use it verbatim.
+  if (typeof name !== 'string' || !name.isWellFormed() || name.includes('\0')) return;
+  if (!name.trim() || name === '.' || name === '..' || name.endsWith('/')) return;
+  if (folder != null && (typeof folder !== 'string' || !folder.isWellFormed() || folder.includes('\0'))) return;
+  return folder ? `${folder}/${name}` : name;
+}
+
+export async function readComfyPromptResponse(response: Response): Promise<ComfyPromptResponse> {
+  const body = await readComfyJson(response);
   // Keep positive numeric IDs compatible. History needs an encodable, non-empty path segment.
   const id: unknown = body?.prompt_id;
   const value = typeof id === 'number' && Number.isSafeInteger(id) && id > 0 ? String(id) : id;

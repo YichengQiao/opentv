@@ -36,6 +36,7 @@ import {
 import {
   type ComfyHistoryOutputItem,
   readComfyPromptResponse,
+  readComfyUploadName,
   comfyPromptNodeLabel,
   extractComfyOutputs,
   collectComfyOutputs,
@@ -311,6 +312,7 @@ async function resolveInputMedia(
 }
 
 async function uploadComfyImage(
+  kind: 'image' | 'video',
   baseUrl: string,
   apiKey: string | undefined,
   media: string | Buffer,
@@ -330,15 +332,11 @@ async function uploadComfyImage(
     body: form,
     signal: withTimeout(signal, 60_000),
   });
-  if (!res.ok) {
-    await res.body?.cancel();
-    throw localResponseError(res.status, `ComfyUI /upload/image failed (HTTP ${res.status})`, 'input');
-  }
-  const json = (await res.json().catch(() => null)) as { name?: string; subfolder?: string } | null;
-  if (!json?.name) {
-    throw new Error('ComfyUI /upload/image returned no filename');
-  }
-  return json.subfolder ? `${json.subfolder}/${json.name}` : json.name;
+  const name = await readComfyUploadName(res);
+  if (name) return name;
+  if (kind === 'image') throw new LocalImageError('backend_response');
+  const { LocalVideoError } = await import('./local-video-preflight.ts');
+  throw new LocalVideoError('response');
 }
 
 function workflowSpec(kind: 'image' | 'edit' | 'video', env: NodeJS.ProcessEnv = process.env) {
@@ -830,16 +828,16 @@ export async function generateLocalVideo(
 
   if (opts.image) {
     await opts.onProgress?.('Uploading first frame to local server...');
-    firstFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.image, 'first_frame.png', opts.signal);
+    firstFrameName = await uploadComfyImage('video', baseUrl, opts.apiKey, opts.image, 'first_frame.png', opts.signal);
   }
   if (opts.lastImage) {
     await opts.onProgress?.('Uploading last frame to local server...');
-    lastFrameName = await uploadComfyImage(baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
+    lastFrameName = await uploadComfyImage('video', baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
   }
   const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
   for (const [i, ref] of references.entries()) {
     const frame = ref === opts.image ? firstFrameName : ref === opts.lastImage ? lastFrameName : undefined;
-    refImageNames.push(frame ?? await uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
+    refImageNames.push(frame ?? await uploadComfyImage('video', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
   }
 
   const workflow = custom ? custom({
@@ -935,7 +933,7 @@ export async function generateLocalImage(
 
   const workflow = await buildComfyImageWorkflow(
     graph, { prompt: opts.prompt, negativePrompt: opts.negativePrompt, width, height, seed },
-    references.map((ref, i) => () => uploadComfyImage(baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal)),
+    references.map((ref, i) => () => uploadComfyImage('image', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal)),
   );
 
   return runComfyPromptAndDownload({
