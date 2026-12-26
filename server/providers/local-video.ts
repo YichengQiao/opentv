@@ -5,14 +5,13 @@ import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
-import { fixedImageRatios } from '../../shared/image-ratios.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync } from 'node:fs';
-import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, verifyBundledH3 } from './h3-runtime.ts';
+import { bundledH3, bundledMediaEnv, computeH3cDimensions, hasBundledH3, scaleLocalDimensions, verifyBundledH3 } from './h3-runtime.ts';
 import { receiptPath, verifiedWeights } from '../../scripts/local-h3/weights.mjs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import {
@@ -281,13 +280,7 @@ function computeDimensions(
   resolution?: string, multiple: 16 | 32 = 16,
 ): { width: number; height: number } {
   const shortSide = resolution === '480p' ? 480 : resolution === '1080p' ? 1080 : 720;
-  const round = (n: number) => Math.max(256, Math.round(n / multiple) * multiple);
-
-  // Only scale fixed canvas ratios. Auto and unknown values keep the landscape default.
-  const ratio = aspectRatio === '2.39:1' ? aspectRatio : fixedImageRatios.find(r => r === aspectRatio) ?? '16:9';
-  const [width, height] = ratio.split(':').map(Number);
-  const scale = shortSide / Math.min(width, height);
-  return { width: round(width * scale), height: round(height * scale) };
+  return scaleLocalDimensions(aspectRatio, shortSide, multiple);
 }
 
 async function resolveInputMedia(
