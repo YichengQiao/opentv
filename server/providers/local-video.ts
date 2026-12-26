@@ -59,6 +59,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  mode?: string;
   beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
   apiKey?: string;
@@ -831,6 +832,10 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
+export function prepareLocalVideoWorkflow(referenceCount: number, numbers?: Record<string, number>, env?: NodeJS.ProcessEnv) {
+  return prepareComfyVideoWorkflow(workflowSpec('video', env), referenceCount, numbers);
+}
+
 export async function generateLocalVideo(
   opts: LocalVideoGenerationOptions,
   env?: NodeJS.ProcessEnv,
@@ -863,9 +868,12 @@ export async function generateLocalVideo(
   const frames = Math.max(24, Math.round((opts.duration ?? 5) * fps));
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
   opts.signal?.throwIfAborted();
-  const custom = await prepareComfyVideoWorkflow(workflowSpec('video', env), {
+  // Frame modes also carry their first/last paths in referenceImages.
+  const referenceCount = opts.mode === 'reference-to-video' || (!opts.mode && !opts.image && !opts.lastImage)
+    ? opts.referenceImages?.length ?? 0 : 0;
+  const custom = await prepareLocalVideoWorkflow(referenceCount, {
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
-  });
+  }, env);
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
   const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model,
     Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
@@ -891,26 +899,15 @@ export async function generateLocalVideo(
 
   const workflow = custom ? custom({
     PROMPT: opts.prompt, NEGATIVE_PROMPT: opts.negativePrompt ?? '', MODEL: opts.model,
-    FIRST_FRAME: firstFrameName ?? '', LAST_FRAME: lastFrameName ?? '', REF_IMAGE_1: refImageNames[0] ?? '',
-  }) : await buildComfyVideoWorkflow({
-    plan,
-    prompt: opts.prompt,
-    width, height,
-    frames,
-    fps,
-    seed,
-    firstFrameName,
-    lastFrameName,
-    refImageNames,
+    FIRST_FRAME: firstFrameName ?? '', LAST_FRAME: lastFrameName ?? '',
+  }, refImageNames) : await buildComfyVideoWorkflow({
+    plan, prompt: opts.prompt, width, height, frames, fps, seed,
+    firstFrameName, lastFrameName, refImageNames,
   });
 
   return runComfyPromptAndDownload({
-    baseUrl,
-    apiKey: opts.apiKey,
-    workflow,
-    preferImages: false,
-    signal: opts.signal,
-    onProgress: opts.onProgress,
+    baseUrl, apiKey: opts.apiKey, workflow, preferImages: false,
+    signal: opts.signal, onProgress: opts.onProgress,
   });
 }
 

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import type { CanvasNode } from '../shared/types.ts';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
 import graph from '../scripts/local-h3/comfy-image.example.json' with { type: 'json' };
@@ -313,7 +314,64 @@ for (const video of [false, true]) {
   });
 }
 
+test('invalid video reference slots fail before dispatch or upload', async t => {
+  const { requests } = backend(t, true);
+  const { service, id, env } = await localService(t);
+  const beforeDispatch = t.mock.fn(async () => {});
+  const request = {
+    providerId: id, model: 'local/minimax-h3-ref2va', mode: 'reference-to-video', prompt: 'shot',
+    referenceImages: [makeValidPng(), makeValidPng(0, 0, 255)], beforeDispatch,
+  };
+  for (const slots of [[], [1], [1, 1], [1, 3], [0, 1], [1, 2, 3]]) {
+    env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
+      1: { class_type: 'Video', inputs: { refs: slots.map(n => '{{REF_IMAGE_' + n + '}}') },
+        _meta: { title: '{{REF_IMAGE_2}}' } },
+    });
+    await assert.rejects(service.generateVideo(request), /OPENTV_LOCAL_H3_WORKFLOW.*REF_IMAGE_1/);
+  }
+  assert.equal(beforeDispatch.mock.callCount(), 0);
+  assert.deepEqual(requests, []);
+});
+
 for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' binds numbered video references in canvas order even when the graph reads them in reverse', async t => {
+    const { uploads, prompts, requests } = backend(t, true);
+    const { service, id, env } = await localService(t, 'engine=' + engine);
+    const adapter = createWorkflowProviderAdapter(service);
+    const model = 'local/minimax-h3-ref2va';
+    const mode = 'reference-to-video';
+    const node: CanvasNode = { id: 'shot', type: 'video', position: { x: 0, y: 0 },
+      data: { label: 'Shot', nodeType: 'video', status: 'idle', model, mode, providerId: id } };
+    const dir = await mkdtemp(join(tmpdir(), 'video refs-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const paths = ['a.png', 'b.png'].map(name => join(dir, name));
+    const images = [makeValidPng(), makeValidPng(0, 0, 255)];
+    for (const [i, path] of paths.entries()) await writeFile(path, images[i]);
+    const workflow = '{"1":{"class_type":"LoadImage","inputs":{"image":"{{REF_IMAGE_2}}"}},' +
+      '"2":{"class_type":"LoadImage","inputs":{"image":"{{REF_IMAGE_1}}"}},' +
+      '"3":{"class_type":"Video","inputs":{"fps":{{FPS}},"text":"{{PROMPT}}","labels":["again: {{REF_IMAGE_2}}"]}}}';
+    const file = join(dir, 'video.json');
+    await writeFile(file, workflow);
+    env.OPENTV_LOCAL_H3_WORKFLOW = file;
+    const check = (referenceImages: string[]) => adapter.validateMediaBindings([node], undefined,
+      new Map([[node.id, { mode, videoInputs: { referenceImages } }]]), true);
+    await assert.rejects(check(paths.slice(0, 1)), /REF_IMAGE_1/);
+    await check(paths);
+    await writeFile(file, videoTemplate);
+    await assert.rejects(adapter.generateVideo({
+      providerId: id, model, mode, prompt: 'changed graph', referenceImagePaths: paths,
+    }), /REF_IMAGE_1/);
+    assert.deepEqual(requests, []);
+    await writeFile(file, workflow);
+    await adapter.generateVideo({ providerId: id, model, mode, prompt: 'literal {{REF_IMAGE_2}}', referenceImagePaths: paths });
+    assert.deepEqual(uploads, images);
+    assert.deepEqual(prompts, [{
+      1: { class_type: 'LoadImage', inputs: { image: 'inputs/ref (1).png' } },
+      2: { class_type: 'LoadImage', inputs: { image: 'inputs/start "{{LAST_FRAME}}".png' } },
+      3: { class_type: 'Video', inputs: { fps: 24, text: 'literal {{REF_IMAGE_2}}', labels: ['again: inputs/ref (1).png'] } },
+    }]);
+  });
+
   test(engine + ' binds the canvas negative prompt once in a custom video graph', async t => {
     const { prompts } = backend(t, true);
     const { service, id, env } = await localService(t, 'engine=' + engine);

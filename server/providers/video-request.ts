@@ -56,8 +56,19 @@ export interface VideoGenerationRequest {
 export function assertVideoReferenceCount(provider: ProviderConfig, mode: string | undefined, count: number) {
   if (mode !== 'reference-to-video' || count <= 1) return;
   const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
-  if (provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang' || engine === 'comfyui' || engine === 'freevideo') {
+  if (provider.kind === 'fal' || provider.kind === 'wavespeed' || engine === 'sglang') {
     throw new NodeValidationError(validationMessage('video_ref_single_image', 'en-US'), 'video_ref_single_image');
+  }
+}
+
+export async function preflightVideoReferenceCount(provider: ProviderConfig, count: number) {
+  const engine = provider.kind === 'local-video' ? detectLocalVideoEngine(provider) : undefined;
+  if (engine === 'comfyui' || engine === 'freevideo') {
+    // Dispatch checks the graph it actually uses in case the file changes after preflight.
+    const { prepareLocalVideoWorkflow } = await import('./local-video.ts');
+    await prepareLocalVideoWorkflow(count);
+  } else {
+    assertVideoReferenceCount(provider, 'reference-to-video', count);
   }
 }
 
