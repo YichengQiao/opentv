@@ -129,7 +129,9 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
 }
 
-// A mixed graph may have independent video outputs. A failed image can also lack an extension.
+// A mixed graph can include metadata, captions and video. An unlabelled file may still be a frame.
+const sidecarExtensions = new Set(['.json', '.jsonl', '.txt', '.csv', '.xml', '.yaml', '.yml', '.log', '.srt', '.vtt']);
+
 function couldBeImage(filename: string, header: string | null) {
   return !inferMimeTypeFromFilename(filename).startsWith('video/') && !header?.trim().toLowerCase().startsWith('video/');
 }
@@ -147,6 +149,7 @@ export async function collectComfyOutputs(
     let missingImage: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
+      const checkImageSlot = image && !sidecarExtensions.has(path.extname(filename).toLowerCase());
       let file;
       try {
         file = await download(item);
@@ -154,10 +157,8 @@ export async function collectComfyOutputs(
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
         if (batch === previews) previewError ??= error;
-        else {
-          downloadError ??= error;
-          if (image && couldBeImage(filename, null)) missingImage ??= error;
-        }
+        else downloadError ??= error;
+        if (checkImageSlot && couldBeImage(filename, null)) missingImage ??= error;
         continue;
       }
       const { buffer, header, sourceUrl } = file;
@@ -166,12 +167,12 @@ export async function collectComfyOutputs(
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;
       }
-      if (batch === previews) continue;
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image);
       if (!declared && matchingComfyMime(buffer, header, filename, !image)) continue;
-      invalidOutput ??= Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
-      if (image && (declared || (couldBeImage(filename, header) && invalidLocalImage(buffer)))) missingImage ??= invalidOutput;
+      const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
+      if (batch === saved) invalidOutput ??= error;
+      if (checkImageSlot && (declared || (couldBeImage(filename, header) && invalidLocalImage(buffer)))) missingImage ??= error;
     }
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed image would shift later frames.

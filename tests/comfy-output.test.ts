@@ -207,17 +207,20 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
 });
 
-for (const [engine, slot] of [['comfyui', 1], ['freevideo', 0]] as const) {
-  it(engine + ' leaves all saved frames intact when a failed image would shift the batch', async t => {
+for (const [engine, type, slot] of [
+  ['comfyui', 'output', 1], ['freevideo', 'output', 0],
+  ['comfyui', 'temp', 1], ['freevideo', 'temp', 1],
+] as const) {
+  it(engine + ' leaves all saved frames intact when a failed image would shift the ' + type + ' batch', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'comfy-batch-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].map(name => join(dir, name));
     const previous = paths.map((_, i) => makeValidPng(0, 0, i + 1));
     await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
     const frames = paths.map((_, i) => makeValidPng(i + 1, 0, 0));
-    const files: Candidate[] = frames.map((frame, i) => [i + '.png', frame, 'image/png', 200, 'output']);
-    if (engine === 'freevideo') files[slot] = ['unlabelled', frames[slot], 'application/octet-stream', 200, 'output'];
-    files.push(['preview.png', png, 'image/png', 200, 'temp']);
+    const files: Candidate[] = frames.map((frame, i) => [i + '.png', frame, 'image/png', 200, type]);
+    if (engine === 'freevideo') files[slot] = ['unlabelled', frames[slot], 'application/octet-stream', 200, type];
+    if (type === 'output') files.push(['preview.png', png, 'image/png', 200, 'temp']);
     const { baseUrl } = await workflow(t, files);
     const service = new ProviderService(join(dir, 'config.json'));
     const providerId = 'local-minimax-h3';
@@ -227,9 +230,11 @@ for (const [engine, slot] of [['comfyui', 1], ['freevideo', 0]] as const) {
       providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath: paths[0],
     });
     const saved = () => Promise.all(paths.map(path => readFile(path)));
-    files[slot][1] = Buffer.from('{"error":"private-detail"}');
-    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
-    assert.deepEqual(await saved(), previous);
+    for (const body of ['<html>private-detail</html>', '{"error":"private-detail"}']) {
+      files[slot][1] = Buffer.from(body);
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await saved(), previous);
+    }
     files[slot][1] = frames[slot];
     files[slot][3] = 502;
     await assert.rejects(run(), /HTTP 502/);
@@ -239,6 +244,42 @@ for (const [engine, slot] of [['comfyui', 1], ['freevideo', 0]] as const) {
     assert.deepEqual(await saved(), frames);
   });
 }
+
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const extra of [
+    ['metadata.json', Buffer.from('{"seed":42}'), 'application/json'],
+    ['caption.TXT', Buffer.alloc(0), 'text/plain', 404],
+  ] satisfies Candidate[]) {
+    it(engine + ' saves the PNG alongside ' + extra[0], async t => {
+      const dir = await mkdtemp(join(tmpdir(), 'comfy-sidecar-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const saveToPath = join(dir, 'frame.png');
+      const frame = makeValidPng(0, 255, 0);
+      const { baseUrl } = await workflow(t, [extra, ['frame.png', frame, 'image/png']]);
+      const service = new ProviderService(join(dir, 'config.json'));
+      const providerId = 'local-minimax-h3';
+      await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+        baseUrl, notes: 'engine=' + engine });
+      const result = await service.generateImage({
+        providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath,
+      });
+      assert.deepEqual(result.outputs.map(output => output.savedPath), [saveToPath]);
+      assert.deepEqual(await readFile(saveToPath), frame);
+    });
+  }
+}
+
+it('uses a complete preview batch when all saved images fail and previews include sidecars', async t => {
+  const frames = [makeValidPng(1), makeValidPng(2)];
+  const result = await generateLocalImage(await workflow(t, [
+    ['failed.png', Buffer.from('{"error":true}'), 'image/png', 200, 'output'],
+    ['first.png', frames[0], 'image/png', 200, 'temp'],
+    ['metadata.json', Buffer.from('{"seed":42}'), 'application/json', 200, 'temp'],
+    ['caption.txt', Buffer.alloc(0), 'text/plain', 404, 'temp'],
+    ['second.png', frames[1], 'image/png', 200, 'temp'],
+  ]));
+  assert.deepEqual(result.outputs.map(output => output.buffer), frames);
+});
 
 it('retains SVG image outputs with an XML declaration', async t => {
   const svg = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>');
