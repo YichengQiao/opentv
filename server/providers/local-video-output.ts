@@ -1,4 +1,5 @@
-import { localFailure } from './local-diagnostics.ts';
+import { localFailure, localResponseError } from './local-diagnostics.ts';
+import type { LocalMediaOutput } from './local-video.ts';
 
 function invalidVideoError(message = 'Local H3 returned an empty video file.') {
   const error = Object.assign(new Error(message), { code: 'LOCAL_OUTPUT_INVALID' });
@@ -24,9 +25,20 @@ function videoPayload(buffer: Buffer) {
   return requireVideoBytes(buffer);
 }
 
-export function readVideoItems(data?: Array<{ b64_json?: string; url?: string } | null>) {
+export interface LocalVideoJob {
+  id?: string;
+  status?: unknown;
+  url?: string;
+  video_url?: string;
+  output_url?: string;
+  outputs?: string[];
+  data?: Array<{ b64_json?: string; url?: string } | null>;
+  error?: unknown;
+}
+
+function readVideoItems(job: LocalVideoJob) {
   const items: Array<string | { buffer: Buffer; mimeType: string }> = [];
-  if (!Array.isArray(data)) return items;
+  const data = Array.isArray(job.data) ? job.data : [];
   for (const item of data) {
     if (typeof item?.b64_json === 'string' && item.b64_json) {
       items.push({ buffer: videoPayload(Buffer.from(item.b64_json, 'base64')), mimeType: 'video/mp4' });
@@ -36,8 +48,45 @@ export function readVideoItems(data?: Array<{ b64_json?: string; url?: string } 
   }
   // All placeholders can still be waiting for polling or a separate download.
   // Once a result is present, skipping any slot would shift later files.
-  if (items.length && items.length !== data.length) throw invalidVideoError();
-  return items;
+  if (items.length) {
+    if (items.length !== data.length) throw invalidVideoError();
+    return items;
+  }
+
+  // Keep the existing precedence for jobs that expose more than one result shape.
+  const single = job.url || job.video_url || job.output_url;
+  const urls = single ? [single] : job.outputs;
+  if (!Array.isArray(urls) || urls.every(url => url == null || url === '')) return [];
+  if (urls.some(url => typeof url !== 'string' || !url.trim())) {
+    throw invalidVideoError('Local H3 returned an incomplete video URL list.');
+  }
+  return urls;
+}
+
+export async function readDirectVideoOutputs(
+  job: LocalVideoJob, engine: 'SGLang' | 'Tela', baseUrl: string, signal: AbortSignal | undefined,
+  download: (url: string, sameOrigin: boolean) => Promise<Response>,
+) {
+  const videos = readVideoItems(job);
+  if (!videos.length) return null;
+  const base = new URL(baseUrl + '/');
+  const outputs: LocalMediaOutput[] = [];
+  for (const video of videos) {
+    signal?.throwIfAborted();
+    if (typeof video !== 'string') {
+      outputs.push(video);
+      continue;
+    }
+    const url = new URL(video, base);
+    const response = await download(url.href, url.origin === base.origin);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw localResponseError(response.status, `Failed to download ${engine} video (${response.status})`, 'output');
+    }
+    outputs.push(await readLocalVideoDownload(response, url.href));
+  }
+  signal?.throwIfAborted();
+  return outputs;
 }
 
 export async function readLocalVideoDownload(response: Response, sourceUrl: string) {

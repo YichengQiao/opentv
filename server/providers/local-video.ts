@@ -7,7 +7,7 @@ import { localFailure, localFileFailure, localResponseError } from './local-diag
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
-import { readLocalVideoDownload, readVideoItems } from './local-video-output.ts';
+import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -553,51 +553,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     body: JSON.stringify(payload),
     signal: withTimeout(opts.signal, 60_000),
   });
-  let job = (await createRes.json()) as {
-    id?: string;
-    status?: unknown;
-    url?: string;
-    video_url?: string;
-    output_url?: string;
-    outputs?: string[];
-    data?: Array<{ url?: string; b64_json?: string }>;
-    error?: unknown;
-  };
-
-  const extractDirectOutput = async (
-    body: typeof job,
-  ): Promise<LocalMediaOutput[] | null> => {
-    const videos = readVideoItems(body.data);
-    if (videos.length) {
-      const outs: LocalMediaOutput[] = [];
-      for (const video of videos) {
-        if (typeof video === 'string') {
-          const resolvedUrl = new URL(video, `${baseUrl}/`).toString();
-          const dl = await fetch(resolvedUrl, {
-            headers: buildAuthHeaders(opts.apiKey),
-            signal: withTimeout(opts.signal, 120_000),
-          });
-          if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-          outs.push(await readLocalVideoDownload(dl, resolvedUrl));
-        } else {
-          outs.push(video);
-        }
-      }
-      return outs;
-    }
-
-    const singleUrl = body.url || body.video_url || body.output_url || body.outputs?.[0];
-    if (singleUrl) {
-      const resolvedUrl = new URL(singleUrl, `${baseUrl}/`).toString();
-      const dl = await fetch(resolvedUrl, {
-        headers: buildAuthHeaders(opts.apiKey),
-        signal: withTimeout(opts.signal, 120_000),
-      });
-      if (!dl.ok) throw localResponseError(dl.status, `Failed to download SGLang video (${dl.status})`, 'output');
-      return [await readLocalVideoDownload(dl, resolvedUrl)];
-    }
-    return null;
-  };
+  let job = (await createRes.json()) as LocalVideoJob;
 
   const jobId = job.id;
   let phase: 'submit' | 'poll' = 'submit';
@@ -611,7 +567,10 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
     const state = localVideoJobState('SGLang', job.status, phase);
     if (state !== 'pending') {
-      const outputs = await extractDirectOutput(job);
+      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetch(url, {
+        headers: buildAuthHeaders(sameOrigin ? opts.apiKey : undefined),
+        signal: withTimeout(opts.signal, 120_000),
+      }));
       if (outputs) {
         return { outputs, predictionId: jobId };
       }

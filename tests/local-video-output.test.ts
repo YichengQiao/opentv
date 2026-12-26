@@ -6,11 +6,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+import { readDirectVideoOutputs } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 
+test('video batches distinguish local downloads and stop between files on cancellation', async () => {
+  const controller = new AbortController();
+  const base = 'http://127.0.0.1:8765';
+  const calls: string[] = [];
+  const download = async (url: string, sameOrigin: boolean) => {
+    calls.push(url);
+    assert.equal(sameOrigin, new URL(url).origin === base);
+    if (!sameOrigin) controller.abort();
+    return new Response(new Uint8Array(VALID_MP4_BUFFER));
+  };
+  const outputs = ['/first.mp4', 'https://media.example/second.mp4', '/third.mp4'];
+  await assert.rejects(readDirectVideoOutputs({ outputs }, 'Tela', base, controller.signal, download),
+    error => error === controller.signal.reason);
+  assert.deepEqual(calls, [base + '/first.mp4', outputs[1]]);
+});
+
 for (const engine of ['tela', 'sglang'] as const) {
-  test(engine + ' rejects empty videos and error documents before saving files or cleaning up the job', async t => {
+  test(engine + ' validates the complete video batch before saving files or cleaning up the job', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'local-video-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const target = join(dir, 'take.mp4');
@@ -18,6 +35,8 @@ for (const engine of ['tela', 'sglang'] as const) {
     await writeFile(target, 'first take');
     await writeFile(second, 'second take');
     const valid = VALID_MP4_BUFFER.toString('base64');
+    // An empty MP4 free box distinguishes the two clips without changing the frames.
+    const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
     let result: object = {};
     let polled: object = { data: [{ b64_json: '' }] };
     let content: 'empty' | 'html' | 'video' = 'empty';
@@ -33,6 +52,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       if (route === 'GET /valid.mp4' || (route === 'GET /v1/videos/job/content' && content === 'video')) {
         return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
       }
+      if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
       if (route === 'GET /empty.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end();
       if (route === 'GET /error.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(' \n{"error":"private-detail"}');
       if (route === 'GET /fallback') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(VALID_MP4_BUFFER);
@@ -62,6 +82,11 @@ for (const engine of ['tela', 'sglang'] as const) {
     for (const [body, downloads, contentType] of [
       [{}, ['GET /v1/videos/job/content'], 'html'],
       [{ video_url: '/error.mp4' }, ['GET /error.mp4']],
+      [{ outputs: ['/valid.mp4', '/error.mp4'] }, ['GET /valid.mp4', 'GET /error.mp4']],
+      [{ outputs: ['/valid.mp4', ' ', '/other.mp4'] }, []],
+      [{ outputs: [null, '/other.mp4'] }, []],
+      [{ outputs: ['/valid.mp4', { url: '/other.mp4' }] }, []],
+      [{ video_url: { url: '/valid.mp4' } }, []],
       [{ data: [{ b64_json: valid }, { url: '/error.mp4' }] }, ['GET /error.mp4']],
       [{ data: [{ b64_json: Buffer.from('<html>private-detail</html>').toString('base64') }] }, []],
       [{ data: [{ b64_json: Buffer.from('[{"error":"private-detail"}]').toString('base64') }] }, []],
@@ -96,9 +121,14 @@ for (const engine of ['tela', 'sglang'] as const) {
     const data = [{ b64_json: '' }];
     for (const [body, downloads] of [
       [{ data, video_url: '/valid.mp4' }, ['GET /valid.mp4']],
+      [{ data, outputs: ['/valid.mp4'] }, ['GET /valid.mp4']],
+      [{ video_url: '/valid.mp4', outputs: ['/error.mp4'] }, ['GET /valid.mp4']],
+      [{ data: [{ b64_json: valid }], outputs: ['/error.mp4'] }, []],
       [{ video_url: '/fallback' }, ['GET /fallback']],
       [{ data: [{}], video_url: '/valid.mp4' }, ['GET /valid.mp4']],
       [{ data }, ['GET /v1/videos/job/content']],
+      [{ outputs: [] }, ['GET /v1/videos/job/content']],
+      [{ outputs: [''] }, ['GET /v1/videos/job/content']],
       [{ data, status: 'queued' }, ['GET /v1/videos/job', 'GET /v1/videos/job/content']],
     ] as const) {
       result = body;
@@ -121,5 +151,26 @@ for (const engine of ['tela', 'sglang'] as const) {
     assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
     assert.deepEqual(await readFile(second), VALID_MP4_BUFFER);
     assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job', 'GET /valid.mp4', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
+
+    for (const queued of [false, true]) {
+      polled = { outputs: ['other.mp4', '/valid.mp4'] };
+      result = queued ? { status: 'queued', outputs: ['/preview.mp4'] } : polled;
+      calls.length = 0;
+      const batch = await run();
+      assert.deepEqual(batch.outputs.map(output => output.savedPath), [target, second]);
+      assert.deepEqual(await readFile(target), alternate);
+      assert.deepEqual(await readFile(second), VALID_MP4_BUFFER);
+      assert.deepEqual(calls, [
+        'POST /v1/videos', ...(queued ? ['GET /v1/videos/job'] : []), 'GET /other.mp4', 'GET /valid.mp4',
+        ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : []),
+      ]);
+    }
+
+    polled = { outputs: ['/valid.mp4', '/missing.mp4'] };
+    calls.length = 0;
+    await assert.rejects(run(), /404/);
+    assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job', 'GET /valid.mp4', 'GET /missing.mp4']);
+    assert.deepEqual(await readFile(target), alternate);
+    assert.deepEqual(await readFile(second), VALID_MP4_BUFFER);
   });
 }
