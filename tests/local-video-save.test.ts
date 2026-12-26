@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { ProviderService } from '../server/providers/store.ts';
+import { LocalVideoSaveError, saveLocalVideo } from '../server/providers/local-video-save.ts';
+import { VALID_MP4_BUFFER } from './fixtures/media.ts';
+
+const clips = [VALID_MP4_BUFFER, Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')])];
+
+for (const engine of ['tela', 'sglang']) {
+  test(engine + ' retries a failed local save without regenerating or discarding the job', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'local takes-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const target = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+    await writeFile(target, 'original');
+    await mkdir(second);
+    await writeFile(join(second, 'keep'), 'untouched');
+    const calls: string[] = [];
+    const server = createServer((req, res) => {
+      req.resume();
+      if (req.url === '/v1/models') return res.end('{"data":[]}');
+      calls.push(req.method + ' ' + req.url);
+      if (req.method === 'POST' && req.url === '/v1/videos') {
+        return res.end(JSON.stringify({ id: 'job', status: 'completed', data: clips.map(clip => ({ b64_json: clip.toString('base64') })) }));
+      }
+      if (req.method === 'DELETE' && req.url === '/v1/videos/job') return res.writeHead(204).end();
+      res.writeHead(404).end();
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => { server.close(); server.closeAllConnections(); });
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    const id = 'local-minimax-h3';
+    const service = new ProviderService(join(dir, 'config.json'));
+    await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
+      notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:' + address.port });
+    const error = await service.generateVideo({
+      providerId: id, requiredProviderId: id, model: 'local-h3', prompt: 'rain', saveToPath: target,
+    }).then(() => assert.fail('save should fail'), (error: unknown) => error);
+
+    assert.deepEqual(calls, ['POST /v1/videos']);
+    assert.equal(await readFile(target, 'utf8'), 'original');
+    assert.equal(await readFile(join(second, 'keep'), 'utf8'), 'untouched');
+    assert.ok(error instanceof LocalVideoSaveError);
+    assert.equal(error.code, 'EISDIR');
+    await assert.rejects(error.retrySave(), { code: 'EISDIR' });
+    await rename(second, join(dir, 'kept'));
+    const [result, repeated] = await Promise.all([error.retrySave(), error.retrySave()]);
+    assert.equal(result, repeated);
+    assert.equal(result.predictionId, 'job');
+    assert.deepEqual(result.outputs.map(output => output.savedPath), [target, second]);
+    assert.deepEqual(await readFile(target), clips[0]);
+    assert.deepEqual(await readFile(second), clips[1]);
+    assert.deepEqual(calls, ['POST /v1/videos', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
+    assert.deepEqual((await readdir(dir)).filter(name => name.startsWith('.opentv-')), []);
+  });
+}
+
+test('a Tela content download stays available until a single-file retry succeeds', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'tela content-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const target = join(dir, 'clip.mp4');
+  await mkdir(target);
+  const service = new ProviderService(join(dir, 'config.json'));
+  const id = 'local-minimax-h3';
+  await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
+    notes: 'engine=tela', baseUrl: 'http://127.0.0.1:8765' });
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/models') return Response.json({ data: [] });
+    calls.push(init.method + ' ' + path);
+    if (init.method === 'POST') return Response.json({ id: 'job', status: 'completed' });
+    if (path.endsWith('/content')) return new Response(new Uint8Array(clips[0]));
+    return new Response(null, { status: 204 });
+  });
+  const error = await service.generateVideo({
+    providerId: id, requiredProviderId: id, model: 'local-h3', prompt: 'rain', saveToPath: target,
+  }).then(() => assert.fail('expected a failed save'), (error: unknown) => error);
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content']);
+  await rename(target, join(dir, 'kept'));
+  await error.retrySave();
+  assert.deepEqual(await readFile(target), clips[0]);
+  assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content', 'DELETE /v1/videos/job']);
+});
+
+test('a later publish failure restores existing videos and removes only newly published clips', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'local rollback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(file => join(dir, file));
+  await writeFile(paths[0], 'first');
+  await writeFile(paths[2], 'third');
+  const outputs = [...clips, clips[0]].map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === paths[2]) {
+      assert.deepEqual(await readFile(paths[0]), clips[0]);
+      assert.deepEqual(await readFile(paths[1]), clips[1]);
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const cleanup = t.mock.fn(async () => {
+    for (const [i, file] of paths.entries()) assert.deepEqual(await readFile(file), outputs[i].buffer);
+  });
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, paths[0], cleanup)
+    .then(() => assert.fail('expected a failed publish'), (error: unknown) => error);
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.equal(await readFile(paths[0], 'utf8'), 'first');
+  assert.equal(await readFile(paths[2], 'utf8'), 'third');
+  assert.deepEqual((await readdir(dir)).sort(), ['take-3.mp4', 'take.mp4']);
+  fault.mock.restore();
+  await error.retrySave();
+  assert.equal(cleanup.mock.callCount(), 1);
+});
+
+test('rollback preserves a newer edit and retains the original if it cannot restore it', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'local edit-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) {
+      await writeFile(first, 'another edit');
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const cleanup = t.mock.fn(async () => {});
+  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), /backups/);
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.equal(await readFile(first, 'utf8'), 'another edit');
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  assert.ok(stage);
+  assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
+});
