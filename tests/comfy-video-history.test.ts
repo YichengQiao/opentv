@@ -203,6 +203,25 @@ function encodedWarnings(): Buffer[] {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' distinguishes an extensionless first clip with null type from an empty placeholder', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    const first = { filename: 'render', type: null };
+    for (const status of [200, 206]) {
+      await reset();
+      files[0] = { ...first, status, complete: true, header: 'text/html', clip: Buffer.from('<html>Bad Gateway</html>') };
+      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await read(), previous);
+
+      files[0] = { ...first, status, complete: true, clip: clips[0] };
+      await save();
+      assert.deepEqual(await read(), clips);
+    }
+    await reset();
+    files[0] = { ...first, clip: Buffer.alloc(0) };
+    await save();
+    assert.deepEqual(await read(), [clips[1], clips[2], previous[2]]);
+  });
+
   it(engine + ' preserves three takes on encoded warnings and saves complete retries in order', async t => {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     for (const status of [200, 206]) {
