@@ -97,6 +97,113 @@ test('a Tela content download stays available until a single-file retry succeeds
   assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content', 'DELETE /v1/videos/job']);
 });
 
+test('rollback restores a backup too large for readFile in bounded chunks and allows a save-only retry', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'large original-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  const original = Buffer.alloc(2 * 1024 * 1024 + 17);
+  for (let i = 0; i < original.length; i++) original[i] = i % 251;
+  await writeFile(first, original, { mode: 0o640 });
+  const before = await fs.stat(first);
+  const read = fs.readFile, open = fs.open;
+  let failed = false, reads = 0, writes = 0, maxRead = 0;
+  // Reproduce the whole-file API limit without allocating a multi-GiB CI fixture.
+  t.mock.method(fs, 'readFile', async (...args: Parameters<typeof read>) => {
+    if (String(args[0]).endsWith('.old')) throw Object.assign(new Error('file too large'), { code: 'ERR_FS_FILE_TOO_LARGE' });
+    return read(...args);
+  });
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (String(args[0]).endsWith('.old')) {
+      const readChunk = handle.read.bind(handle);
+      t.mock.method(handle, 'read', async (data: Buffer, offset: number, length: number, position: number) => {
+        reads++;
+        maxRead = Math.max(maxRead, length);
+        return readChunk(data, offset, Math.min(length, 65531), position);
+      });
+    } else if (failed && args[0] === first) {
+      const writeChunk = handle.write.bind(handle);
+      t.mock.method(handle, 'write', async (data: Buffer, offset: number, length: number, position: number) => {
+        writes++;
+        return writeChunk(data, offset, Math.min(length, 8191), position);
+      });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (!failed && to === second) {
+      assert.deepEqual(await read(first), clips[0]);
+      failed = true;
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const cleanup = t.mock.fn(async () => {});
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+    .then(() => assert.fail('expected a failed save'), (error: unknown) => error);
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.ok(reads > 1 && maxRead <= 1024 * 1024 && writes > reads);
+  assert.deepEqual(await read(first), original);
+  const after = await fs.stat(first);
+  assert.equal(after.ino, before.ino);
+  assert.equal(after.mode, before.mode);
+  assert.deepEqual(await readdir(dir), ['take.mp4']);
+  await error.retrySave();
+  assert.deepEqual([await read(first), await read(second)], clips);
+  assert.equal(cleanup.mock.callCount(), 1);
+});
+
+test('a same-size edit during the first backup read stops rollback even with unchanged mtime', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'slow backup-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  const edited = Buffer.from(clips[0]);
+  edited[0] ^= 1;
+  const stamp = 1700000000;
+  let sameTime = false;
+  const open = fs.open;
+  t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === first) {
+      const truncate = handle.truncate.bind(handle);
+      t.mock.method(handle, 'truncate', async (length: number) => {
+        await truncate(length);
+        await handle.utimes(stamp, stamp);
+      });
+    }
+    if (String(args[0]).endsWith('.old')) {
+      const readChunk = handle.read.bind(handle);
+      t.mock.method(handle, 'read', async (data: Buffer, offset: number, length: number, position: number) => {
+        const before = await fs.stat(first);
+        await writeFile(first, edited);
+        await fs.utimes(first, stamp, stamp);
+        sameTime = (await fs.stat(first)).mtimeMs === before.mtimeMs;
+        return readChunk(data, offset, length, position);
+      }, { times: 1 });
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
+  assert.ok(sameTime);
+  assert.deepEqual(await readFile(first), edited);
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  assert.ok(stage);
+  assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
+});
+
 test('a close error rolls back the batch and defers cleanup until retry', async t => {
   const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'close failure-')));
   t.after(() => rm(dir, { recursive: true, force: true }));

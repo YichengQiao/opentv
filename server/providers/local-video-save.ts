@@ -2,7 +2,7 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -77,27 +77,37 @@ async function resolveTarget(savedPath: string) {
 
 type Undo = () => Promise<void>;
 
-async function overwrite(handle: FileHandle, data: Buffer, progress?: (written: number) => void) {
+async function writeBytes(handle: FileHandle, data: Buffer, position: number, progress?: (written: number) => void) {
   let offset = 0;
   while (offset < data.length) {
-    const { bytesWritten } = await handle.write(data, offset, data.length - offset, offset);
+    const { bytesWritten } = await handle.write(data, offset, data.length - offset, position + offset);
     if (!bytesWritten) throw new Error('The video write made no progress.');
     offset += bytesWritten;
     progress?.(offset);
   }
-  // Leave the old tail in place until every new byte has been written.
-  await handle.truncate(data.length);
 }
 
-async function checkBytes(handle: FileHandle, data: Buffer, start = 0, end = data.length) {
-  if (start >= end) return;
-  const chunk = Buffer.allocUnsafe(Math.min(end - start, 64 * 1024));
-  for (let offset = start; offset < end;) {
-    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, end - offset), offset);
+async function checkBytes(handle: FileHandle, data: Buffer, position = 0) {
+  const chunk = Buffer.allocUnsafe(Math.min(data.length, 64 * 1024));
+  for (let offset = 0; offset < data.length;) {
+    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, data.length - offset), position + offset);
     if (!bytesRead || !chunk.subarray(0, bytesRead).equals(data.subarray(offset, offset + bytesRead))) {
       throw new Error('The video was edited during the save.');
     }
     offset += bytesRead;
+  }
+}
+
+// A backup can exceed the whole-file read limit. Reuse one buffer and keep
+// offsets relative to the original file, including after short reads.
+async function readBackup(source: FileHandle, start: number, end: number, visit: (bytes: Buffer, position: number) => Promise<void>) {
+  if (start >= end) return;
+  const chunk = Buffer.allocUnsafe(Math.min(end - start, 1024 * 1024));
+  for (let position = start; position < end;) {
+    const { bytesRead } = await source.read(chunk, 0, Math.min(chunk.length, end - position), position);
+    if (!bytesRead) throw new Error('The video backup ended early.');
+    await visit(chunk.subarray(0, bytesRead), position);
+    position += bytesRead;
   }
 }
 
@@ -126,19 +136,45 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
     // The post-write stat can already include another writer's append.
     const size = truncated ? written : Math.max(previous.size, written);
     if (after.size !== size) throw new Error('The video was edited during the save.');
-    const original = await readFile(backup);
     const expected = after;
-    await withExisting(file.target, expected, async handle => {
-      await checkBytes(handle, file.buffer, 0, written);
-      if (!truncated) await checkBytes(handle, original, written);
-      await guards(file.target, expected).beforeRename();
-      assertActiveLibrary();
-      await overwrite(handle, original);
-    });
+    const source = await open(backup, 'r');
+    try {
+      if ((await source.stat()).size !== previous.size) throw new Error('The video backup changed size.');
+      await withExisting(file.target, expected, async handle => {
+        await checkBytes(handle, file.buffer.subarray(0, written));
+        if (!truncated) {
+          await readBackup(source, written, previous.size, (bytes, position) => checkBytes(handle, bytes, position));
+        }
+        // Before truncation, the verified tail is already in place.
+        const restore = truncated ? previous.size : Math.min(previous.size, written);
+        let current = expected;
+        await readBackup(source, 0, restore, async (bytes, position) => {
+          // A slow backup read gives other writers time to edit the next range,
+          // even without changing size or mtime. Only overwrite our own bytes.
+          const end = Math.min(position + bytes.length, written);
+          if (position < end) await checkBytes(handle, file.buffer.subarray(position, end), position);
+          await guards(file.target, current).beforeRename();
+          assertActiveLibrary();
+          await writeBytes(handle, bytes, position);
+          current = await handle.stat();
+          if (current.size !== Math.max(size, position + bytes.length)) throw new Error('The video changed during rollback.');
+        });
+        if (previous.size < written) {
+          await checkBytes(handle, file.buffer.subarray(previous.size, written), previous.size);
+        }
+        await guards(file.target, current).beforeRename();
+        assertActiveLibrary();
+        await handle.truncate(previous.size);
+      });
+    } finally {
+      await source.close();
+    }
   });
   await withExisting(file.target, previous, async handle => {
     try {
-      await overwrite(handle, file.buffer, count => { written = count; });
+      await writeBytes(handle, file.buffer, 0, count => { written = count; });
+      // Leave the old tail in place until every new byte has been written.
+      await handle.truncate(file.buffer.length);
       truncated = true;
     } finally {
       after = await handle.stat();
