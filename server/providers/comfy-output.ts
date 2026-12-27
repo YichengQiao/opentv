@@ -346,6 +346,19 @@ function isDownloadFailure(line: string) {
   return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
 }
 
+// HTTP clients can include a URL in the diagnostic. Check the structured
+// prefix before splitting on colons, then match short transport errors in full.
+function isTransferFailure(line: string) {
+  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror):\s*/i, '');
+  if (/^(?:client|server) error\s+(['"])[45]\d\d\b.*\1\s+for url\b/i.test(message)) return true;
+  if (/^[45]\d\d,\s*message\s*=.*,\s*url\s*=/i.test(message)) return true;
+  const heading = message.split(':', 1)[0].trim().replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/i, '');
+  if (/^(?:(?:read|write|connect|getaddrinfo) )?(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN)$/i.test(heading)) return true;
+  if (/^socket hang up$/i.test(heading)) return true;
+  const transfer = /^(?:connection|request|fetch|download|transfer|network|socket) (?:was )?(.+)$/i.exec(heading);
+  return !!transfer && /^(?:failed|failure|error|refused|reset(?: by peer)?|closed|aborted|cancell?ed|timed out|timeout|interrupted)$/i.test(transfer[1]);
+}
+
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
 function isFailureHeading(text: string, statusField = false) {
@@ -353,7 +366,7 @@ function isFailureHeading(text: string, statusField = false) {
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
   const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
-  if (isDownloadFailure(line)) return true;
+  if (isTransferFailure(line) || isDownloadFailure(line)) return true;
   text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
@@ -366,8 +379,6 @@ function isFailureHeading(text: string, statusField = false) {
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
-  const transfer = /^(?:connection|request|download|transfer|network|socket) (?:was )?(.+)$/.exec(reason);
-  if (transfer && /^(?:refused|reset(?: by peer)?|closed|aborted|cancell?ed|timed out|timeout|interrupted)$/.test(transfer[1])) return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
@@ -471,7 +482,7 @@ function isDisplaySetting(name: string, text: string) {
   if (!match) return false;
   const value = match[1].trim(), detail = match[2]?.trim();
   const ratio = (part: string) => {
-    const match = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(part);
+    const match = /^(\d+(?:\.\d+)?)\s*[:/]\s*(\d+(?:\.\d+)?)$/.exec(part);
     return !!match && match.slice(1).every(value => Number.isFinite(Number(value)) && Number(value) > 0);
   };
   if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name)) {
@@ -487,8 +498,22 @@ function isDisplaySetting(name: string, text: string) {
   }
   if (/^aspect[ _-]?ratio$/.test(name)) {
     const orientation = /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i;
+    if (detail === undefined) {
+      const parts = value.split(/\s+/);
+      if (parts.length > 1 && orientation.test(parts[0])) return ratio(parts.slice(1).join(' '));
+      if (parts.length > 1 && orientation.test(parts.at(-1)!)) return ratio(parts.slice(0, -1).join(' '));
+    }
     if (orientation.test(value)) return detail === undefined || ratio(detail);
     return (ratio(value) || /^auto$/i.test(value)) && (detail === undefined || orientation.test(detail));
+  }
+  if (detail === undefined && /^output[ _-]?format$/.test(name)) {
+    // VHS combines the codec and container in one identifier, e.g. video/h264-mp4.
+    const format = value.replace(/^video\//i, '');
+    return !format.includes('/') && isSettingId(format);
+  }
+  if (detail === undefined && /^pixel[ _-]?format$/.test(name)) {
+    const planar = /^yuv[aj]?(?:420|422|444|440|411|410)p(?:(?:9|10|12|14|16)(?:le|be))?$/i;
+    return planar.test(value) || /^(?:(?:rgb|bgr)(?:24|48[bl]e|a)|argb|abgr|nv12|nv21|gray|p01[06][bl]e)$/i.test(value);
   }
   if (/^(?:video[ _-]?)?codec$/.test(name)) {
     return isSettingId(value) && (detail === undefined || isSettingId(detail));
@@ -537,10 +562,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         // Both standalone IDs and owner/model IDs can lack an extension.
         if (isSettingId(text)) return true;
         // Model pickers also export display names with a family, version,
-        // parameter count and optional precision, e.g. Wan2.1 T2V 14B (FP8).
+        // parameter count and precision, e.g. Wan 2.1 (14B FP16).
+        const base = text.replace(/ +\(\d+(?:\.\d+)?[bm] (?:bf|fp|int)\d+\)$/i, '');
         const displayName = /^[\p{L}\p{N}][\p{L}\p{N}_.+-]*(?: +[\p{L}\p{N}_.+-]+)+(?: +\([\w.+-]+\))?$/u;
         const diagnostic = /\b(?:failed|failure|error|missing|unavailable|invalid|denied|not found|timeout|does not exist)\b/i;
-        if (displayName.test(text) && /\p{L}/u.test(text) && !diagnostic.test(text) && !isFailureHeading(text, true)) return true;
+        if ((displayName.test(base) || (base !== text && isSettingId(base))) && /\p{L}/u.test(base) &&
+            !diagnostic.test(base) && !isFailureHeading(base, true)) return true;
         // Checkpoint pickers may append a short hash to the displayed path.
         const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
         if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
