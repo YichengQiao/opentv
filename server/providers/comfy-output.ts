@@ -370,8 +370,8 @@ export async function collectComfyOutputs(
           await response.body?.cancel();
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
-        const buffer = await readLocalOutputBytes(response, prefix => {
-          checkSlot ||= !!matchingComfyMime(prefix, null, '', image);
+        const buffer = await readLocalOutputBytes(response, checkSlot ? undefined : prefix => {
+          checkSlot = !!matchingComfyMime(prefix, null, '', image);
         });
         file = { buffer, header, sourceUrl };
       } catch (error) {

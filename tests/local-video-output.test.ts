@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
-import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
+import { readDirectVideoOutputs, readLocalOutputBytes, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER, VALID_WAV_BUFFER } from './fixtures/media.ts';
 
@@ -27,6 +27,22 @@ test('video batches distinguish local downloads and stop between files on cancel
   await assert.rejects(readDirectVideoOutputs({ outputs }, 'Tela', base, controller.signal, download),
     error => error === controller.signal.reason);
   assert.deepEqual(calls, [base + '/first.mp4', outputs[1]]);
+});
+
+test('a failed body read reports only the signature prefix and rethrows the original failure', async () => {
+  const failure = new Error('interrupted');
+  const chunks = [VALID_MP4_BUFFER.subarray(0, 3), VALID_MP4_BUFFER.subarray(3, 512)];
+  const response = new Response(new ReadableStream({
+    pull(controller) {
+      const chunk = chunks.shift();
+      if (chunk) controller.enqueue(chunk);
+      else controller.error(failure);
+    },
+  }));
+  const prefixes: Buffer[] = [];
+  await assert.rejects(readLocalOutputBytes(response, prefix => prefixes.push(prefix)), error => error === failure);
+  assert.deepEqual(prefixes, [VALID_MP4_BUFFER.subarray(0, 128)]);
+  assert.equal(response.body?.locked, false);
 });
 
 test('a 206 video download must account for the entire file and match the received bytes', async () => {

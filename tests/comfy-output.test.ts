@@ -597,8 +597,20 @@ for (const engine of ['comfyui', 'freevideo']) {
         assert.deepEqual(await read(), previous);
       }
       middle[1] = incoming[1];
+      const range = 'bytes 0-' + (incoming[1].length - 1) + '/' + incoming[1].length;
+      for (const status of [200, 206]) {
+        await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+        middle[2] = 'application/octet-stream';
+        middle[3] = status;
+        middle[6] = { range: status === 206 ? range : undefined, cutAt: 64 };
+        await assert.rejects(run());
+        assert.deepEqual(await read(), previous);
+        middle[6].cutAt = undefined;
+        await run();
+        assert.deepEqual(await read(), incoming);
+      }
+      await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
       middle[2] = 'image/png';
-      middle[6] = { range: 'bytes 0-' + (incoming[1].length - 1) + '/' + incoming[1].length };
       await run();
       assert.deepEqual(await read(), incoming);
     });

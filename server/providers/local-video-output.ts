@@ -150,8 +150,31 @@ export async function fetchLocalOutput(url: string, init: RequestInit) {
   return response;
 }
 
+// A failed arrayBuffer() loses every byte already received. Keep enough of
+// the decoded body to identify an interrupted download with a stale filename.
+async function readOutputBody(response: Response, onIncomplete?: (prefix: Buffer) => void) {
+  if (!onIncomplete || !response.body) return Buffer.from(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } catch (error) {
+    if (size) onIncomplete(Buffer.concat(chunks, Math.min(size, 128)));
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, size);
+}
+
 export async function readLocalOutputBytes(response: Response, onIncomplete?: (prefix: Buffer) => void) {
-  const buffer = Buffer.from(await response.arrayBuffer());
+  const buffer = await readOutputBody(response, onIncomplete);
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
   if (response.status === 206) {
     const range = /^bytes 0+-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
