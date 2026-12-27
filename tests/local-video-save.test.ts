@@ -97,6 +97,88 @@ test('a Tela content download stays available until a single-file retry succeeds
   assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content', 'DELETE /v1/videos/job']);
 });
 
+test('a close error rolls back the batch and defers cleanup until retry', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'close failure-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'first');
+  await writeFile(second, 'second');
+  const { open } = fs;
+  let failed = false;
+  const fault = t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    if (args[0] === second && !failed) {
+      const close = handle.close.bind(handle);
+      handle.close = async () => {
+        await close();
+        failed = true;
+        throw Object.assign(new Error('delayed write failure'), { code: 'EIO' });
+      };
+    }
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { fault.mock.restore(); syncBuiltinESMExports(); });
+  const cleanup = t.mock.fn(async () => {});
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+    .then(() => assert.fail('expected a close error'), (error: unknown) => error);
+  assert.ok(failed && error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.equal(await readFile(first, 'utf8'), 'first');
+  assert.equal(await readFile(second, 'utf8'), 'second');
+  await error.retrySave();
+  assert.deepEqual([await readFile(first), await readFile(second)], clips);
+  assert.equal(cleanup.mock.callCount(), 1);
+});
+
+test('existing writable clips can be saved without creating directory entries', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared directory-')));
+  t.after(async () => { await fs.chmod(dir, 0o700); await rm(dir, { recursive: true, force: true }); });
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'first');
+  await writeFile(second, 'second');
+  await fs.chmod(dir, 0o555);
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first);
+  assert.deepEqual([await readFile(first), await readFile(second)], clips);
+  assert.deepEqual((await readdir(dir)).sort(), ['take-2.mp4', 'take.mp4']);
+});
+
+test('a backup copied from a group-only writable video remains readable for rollback', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared backup-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  // copyFile inherits mode 0060, but the collaborator owns the new copy.
+  const { copyFile } = fs;
+  const copy = t.mock.method(fs, 'copyFile', async (...args: Parameters<typeof copyFile>) => {
+    await copyFile(...args);
+    await fs.chmod(args[1], 0o060);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { copy.mock.restore(); syncBuiltinESMExports(); });
+  const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) {
+      assert.deepEqual(await readFile(first), clips[0]);
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const result = { modelId: 'local-h3', providerId: 'local', outputs };
+  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  assert.equal(await readFile(first, 'utf8'), 'original');
+  fault.mock.restore();
+  await saveLocalVideo(result, first);
+  assert.deepEqual([await readFile(first), await readFile(second)], clips);
+});
+
 test('local saves follow filesystem path traversal and preserve link targets and modes', {
   skip: process.platform === 'win32' && 'POSIX modes and symlink traversal',
 }, async t => {

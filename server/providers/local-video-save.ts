@@ -1,5 +1,6 @@
 import { constants, type Stats } from 'node:fs';
-import { access, readlink, type FileHandle } from 'node:fs/promises';
+import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
@@ -18,7 +19,7 @@ export class LocalVideoSaveError extends Error {
   constructor(cause: unknown, save: Save) {
     super(cause instanceof RollbackError ? cause.message :
       'Could not save the local video. Check the destination and retry saving.', { cause });
-    this.code = (cause as NodeJS.ErrnoException)?.code;
+    this.code = ((cause instanceof RollbackError ? cause.cause : cause) as NodeJS.ErrnoException)?.code;
     this.#save = save;
   }
 
@@ -99,31 +100,48 @@ async function checkPrefix(handle: FileHandle, data: Buffer, length: number) {
   }
 }
 
-// A replacement inode would lose the original ACL or require a privileged
-// ownership change. Keep the writable handle pinned through rollback instead.
-async function updateExisting(file: Destination, handle: FileHandle, backup: string, undo: Undo[]) {
+// Keep the original inode and ACL. A delayed write error can first surface
+// on close, so both publication and rollback must await it before succeeding.
+async function withExisting(target: string, expected: Stats, write: (handle: FileHandle) => Promise<void>) {
+  const handle = await open(target, 'r+');
+  try {
+    const opened = await handle.stat();
+    if (opened.dev !== expected.dev || opened.ino !== expected.ino) throw new Error('The video destination changed.');
+    await guards(target, expected).beforeRename();
+    assertActiveLibrary();
+    await write(handle);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function updateExisting(file: Destination, previous: Stats, backup: string, undo: Undo[]) {
   let written = 0;
   let after: Stats | undefined;
   undo.push(async () => {
     if (!written && file.buffer.length) return;
     if (!after) throw new Error('Cannot verify the partially written video.');
     const original = await readFile(backup);
-    await checkPrefix(handle, file.buffer, written);
-    await guards(file.target, after).beforeRename();
-    assertActiveLibrary();
-    await overwrite(handle, original);
+    const expected = after;
+    await withExisting(file.target, expected, async handle => {
+      await checkPrefix(handle, file.buffer, written);
+      await guards(file.target, expected).beforeRename();
+      assertActiveLibrary();
+      await overwrite(handle, original);
+    });
   });
-  try {
-    await overwrite(handle, file.buffer, count => { written = count; });
-  } finally {
-    after = await handle.stat();
-  }
-  await guards(file.target, after).beforeRename();
+  await withExisting(file.target, previous, async handle => {
+    try {
+      await overwrite(handle, file.buffer, count => { written = count; });
+    } finally {
+      after = await handle.stat();
+    }
+    await guards(file.target, after).beforeRename();
+  });
 }
 
 async function publish(outputs: Destination[]) {
   const stages = new Map<string, string>();
-  const handles: FileHandle[] = [];
   const identities = new Set<string>();
   const files = [];
   let keepBackups = false;
@@ -131,12 +149,20 @@ async function publish(outputs: Destination[]) {
     for (const [i, output] of outputs.entries()) {
       const { target } = output;
       const dir = path.dirname(target);
+      const previous = await existing(target);
       let stage = stages.get(dir);
       if (!stage) {
-        stage = await mkdtemp(path.join(dir, '.opentv-video-'));
-        stages.set(dir, stage);
+        try {
+          stage = await mkdtemp(path.join(dir, '.opentv-video-'));
+          stages.set(dir, stage);
+        } catch (error) {
+          // A collaborator may write an existing clip but not add siblings.
+          // Only backups may cross volumes. New clips still need a local rename.
+          if (!previous?.isFile() || !['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          stage = stages.get('') ?? await mkdtemp(path.join(tmpdir(), '.opentv-video-'));
+          stages.set('', stage);
+        }
       }
-      const previous = await existing(target);
       if (previous) {
         if (!previous.isFile()) {
           throw Object.assign(new Error('Expected a video file destination.'), { code: previous.isDirectory() ? 'EISDIR' : 'EINVAL' });
@@ -144,14 +170,16 @@ async function publish(outputs: Destination[]) {
         const identity = previous.dev + ':' + previous.ino;
         if (identities.has(identity)) throw new Error('Multiple clips resolve to the same file.');
         identities.add(identity);
-        const handle = await open(target, 'r+');
-        handles.push(handle);
-        const opened = await handle.stat();
-        if (opened.dev !== previous.dev || opened.ino !== previous.ino) throw new Error('The video destination changed.');
+        await access(target, constants.R_OK | constants.W_OK);
         const backup = path.join(stage, i + '.old');
         await copyFile(target, backup, constants.COPYFILE_FICLONE);
+        // The copy belongs to the writer, who may only have group access to the source.
+        if (process.platform !== 'win32') {
+          assertActiveLibrary();
+          await chmod(backup, 0o600);
+        }
         await access(backup, constants.R_OK);
-        files.push({ ...output, previous, backup, handle });
+        files.push({ ...output, previous, backup });
       } else {
         const next = path.join(stage, String(i));
         await writeFile(next, output.buffer, { flag: 'wx' });
@@ -169,8 +197,7 @@ async function publish(outputs: Destination[]) {
         };
         if (file.previous) {
           await beforeRename();
-          assertActiveLibrary();
-          await updateExisting(file, file.handle, file.backup, undo);
+          await updateExisting(file, file.previous, file.backup, undo);
         } else {
           await renameWithRetry(file.next, file.target, { ...check, beforeRename });
           undo.push(() => renameWithRetry(file.target, file.next, guards(file.target, file.staged)));
@@ -185,13 +212,10 @@ async function publish(outputs: Destination[]) {
           keepBackups = true;
         }
       }
-      if (keepBackups) throw new RollbackError('Video rollback failed. Check the .opentv-video- folder in the output directory for backups.', { cause: error });
+      if (keepBackups) throw new RollbackError('Video rollback failed. Check .opentv-video- folders in the output or system temporary directory for backups.', { cause: error });
       throw error;
     }
   } finally {
-    for (const handle of handles) {
-      await handle.close().catch(() => { console.warn('Could not close a local video file.'); });
-    }
     if (!keepBackups) {
       for (const stage of stages.values()) {
         await rm(stage, { recursive: true, force: true }).catch(() => {
