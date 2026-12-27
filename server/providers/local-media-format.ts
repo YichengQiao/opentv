@@ -19,13 +19,41 @@ export function hasMediaExtension(filename: string) {
   return mediaExtensions.has(/\.[^.\\/]+$/.exec(filename.toLowerCase())?.[0] ?? '');
 }
 
+function isTextSample(sample: Buffer, encoding: 'utf-8' | 'utf-16le') {
+  try {
+    // The last character may straddle the sample boundary. A literal U+FFFD
+    // is valid text, so distinguish it from a decoding error.
+    const text = new TextDecoder(encoding, { fatal: true }).decode(sample, { stream: true });
+    return !/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]/.test(text.replace(/\0+$/, ''));
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
+  }
+}
+
+function isTransportStream(buffer: Buffer, size: 188 | 192) {
+  const packets = Math.min(4, Math.floor(buffer.length / size));
+  if (packets < 2) return false;
+  // M2TS prefixes each 188-byte packet with a four-byte timestamp.
+  let utf16 = true;
+  for (let i = 0; i < packets; i++) {
+    const start = (i + 1) * size - 188;
+    if (buffer[start] !== 0x47) return false;
+    if (buffer[start + 1] !== 0) utf16 = false;
+    // A packet must have a payload, an adaptation field, or both.
+    const control = buffer[start + 3] & 0x30;
+    if (!control) return false;
+    if (control === 0x20 && buffer[start + 4] !== 183) return false;
+    if (control === 0x30 && buffer[start + 4] > 182) return false;
+  }
+  // Repeated error text can put ASCII 'G' (or UTF-16LE 'G\0') at every sync position.
+  const sample = buffer.subarray(0, packets * size);
+  return !(utf16 && isTextSample(sample, 'utf-16le')) && !isTextSample(sample, 'utf-8');
+}
+
 /** Recognizes real video and audio by content, because an error response can carry any label. */
 export function isMediaContent(buffer: Buffer) {
   const head = buffer.toString('latin1', 0, 16);
   if (signatures.some(signature => signature.test(head))) return true;
-  // Repeated text can put ASCII 'G' at every sync position. Look for binary data
-  // in the sampled packets too. M2TS adds four bytes before each TS packet.
-  return [[0, 188], [4, 192]].some(([start, size]) => buffer.length >= start + size * 2 &&
-    [0, 1, 2, 3].every(index => start + size * index >= buffer.length || buffer[start + size * index] === 0x47) &&
-    /[\x00-\x08\x0b\x0e-\x1f\x7f\ufffd]/.test(buffer.toString('utf8', 0, size * 4)));
+  return isTransportStream(buffer, 188) || isTransportStream(buffer, 192);
 }

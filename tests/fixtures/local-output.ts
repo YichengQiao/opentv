@@ -30,6 +30,12 @@ function splitHtml(text: string) {
 
 export const localErrorPages = [
   Buffer.from('<h1>Gateway Timeout</h1>'.repeat(17)),
+  // 'G' aligns with TS or M2TS sync bytes. A NUL, UTF-16 padding or a
+  // multibyte character crossing the four-packet sample is still text.
+  Buffer.from('<h1>Gateway Timeout</h1>'.repeat(17) + '\0'),
+  Buffer.from('Gateway Timeout'.padEnd(94).repeat(4), 'utf16le'),
+  Buffer.from('G\u7f51\u5173\u9519\u8bef'.padEnd(94).repeat(4), 'utf16le'),
+  Buffer.from('G503 Gateway Timeout'.padEnd(188).repeat(4).slice(0, -1) + '\u2026'),
   Buffer.from('G'.repeat(400)),
   ...['Bad gateway', '502 Bad Gateway', 'Error', 'Gateway – unavailable', 'Gateway 网关错误', '⚠️ 网关错误']
     .flatMap(message => [...utf16(message), ...utf16(message + '\0')]),
