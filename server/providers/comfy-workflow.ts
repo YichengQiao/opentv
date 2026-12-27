@@ -114,12 +114,29 @@ function frameLiterals(graph: Graph) {
   return (value: unknown) => Array.isArray(value) ? read(value) : isRecord(value) ? value.__value__ : value;
 }
 
+// Only a known false value makes a VHS output temporary. Keep unknown
+// controls on the saved path and leave the submitted graph untouched.
+function isTemporaryOutput(graph: Graph, value: unknown) {
+  const seen = new Set<string>();
+  while (Array.isArray(value)) {
+    const [id, slot] = value;
+    if (value.length !== 2 || typeof id !== 'string' || slot !== 0 || seen.has(id)) return false;
+    const node = graph[id];
+    if (node?.class_type !== 'PrimitiveBoolean') return false;
+    seen.add(id);
+    value = node.inputs.value;
+  }
+  return (isRecord(value) ? value.__value__ : value) === false;
+}
+
 // A loader used only by a preview cannot supply a frame to the saved movie.
 // Start from the media link, ignoring the output's filename and other settings.
-function videoDependencies(graph: Graph) {
+function videoDependencies(graph: Graph, literal: ReturnType<typeof frameLiterals>) {
   const movies = new Set<ComfyNode>();
-  const animations = new Set<ComfyNode>();
-  const temporary = new Set<ComfyNode>();
+  const gifs = new Set<ComfyNode>();
+  const temporaryMovies = new Set<ComfyNode>();
+  const temporaryGifs = new Set<ComfyNode>();
+  const images = new Set<ComfyNode>();
   function follow(nodes: Set<ComfyNode>, link: unknown) {
     if (!Array.isArray(link) || link.length !== 2) return;
     const [id, slot] = link;
@@ -131,14 +148,17 @@ function videoDependencies(graph: Graph) {
     if (class_type === 'SaveVideo') follow(movies, inputs.video ?? inputs.images);
     else if (class_type === 'SaveWEBM') follow(movies, inputs.images);
     else if (class_type === 'VHS_VideoCombine') {
-      const animated = typeof inputs.format === 'string' && inputs.format.startsWith('image/');
-      const target = inputs.save_output === false ? temporary : animated ? animations : movies;
-      follow(target, inputs.images);
-    } else if (/^SaveAnimated(?:WEBP|PNG|GIF)$/.test(class_type)) follow(animations, inputs.images);
+      const format = literal(inputs.format);
+      const temporary = isTemporaryOutput(graph, inputs.save_output);
+      if (format === 'image/gif') follow(temporary ? temporaryGifs : gifs, inputs.images);
+      else if (typeof format === 'string' && format.startsWith('image/')) follow(images, inputs.images);
+      else follow(temporary ? temporaryMovies : movies, inputs.images);
+    } else if (class_type === 'SaveAnimatedGIF') follow(gifs, inputs.images);
+    else if (class_type === 'SaveAnimatedWEBP' || class_type === 'SaveAnimatedPNG') follow(images, inputs.images);
   }
-  // An animation or temporary preview can be the only output. When a movie
-  // is also saved, its frame inputs must not come from a separate preview.
-  const connected = movies.size ? movies : animations.size ? animations : temporary;
+  // The video collector accepts saved GIFs but skips WebP and PNG, falling
+  // back to temporary clips. Keep image-only graphs usable as a last resort.
+  const connected = [movies, gifs, temporaryMovies, temporaryGifs].find(nodes => nodes.size) ?? images;
   // Set iteration visits newly discovered nodes once, including in cyclic graphs.
   for (const node of connected) {
     for (const value of Object.values(node.inputs)) follow(connected, value);
@@ -150,7 +170,7 @@ function videoDependencies(graph: Graph) {
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
   const frameLiteral = frameLiterals(graph);
-  for (const { class_type, inputs } of videoDependencies(graph)) {
+  for (const { class_type, inputs } of videoDependencies(graph, frameLiteral)) {
     // A string only counts at its destination, under that loader's path rules.
     if (stringNodes.has(class_type)) continue;
     // These output nodes consume links, never uploaded filenames.
