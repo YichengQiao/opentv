@@ -39,9 +39,13 @@ for (const engine of ['tela', 'sglang']) {
     const service = new ProviderService(join(dir, 'config.json'));
     await service.upsertProvider({ id, kind: 'local-video', name: 'Local', enabled: true,
       notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:' + address.port });
-    const error = await service.generateVideo({
-      providerId: id, requiredProviderId: id, model: 'local-h3', prompt: 'rain', saveToPath: target,
-    }).then(() => assert.fail('save should fail'), (error: unknown) => error);
+    const run = (saveToPath: string) => service.generateVideo({
+      providerId: id, requiredProviderId: id, model: 'local-h3', prompt: 'rain', saveToPath,
+    });
+    await assert.rejects(run(target + '/'), { code: 'EINVAL' });
+    assert.deepEqual(calls.splice(0), ['POST /v1/videos']);
+    assert.equal(await readFile(target, 'utf8'), 'original');
+    const error = await run(target).then(() => assert.fail('save should fail'), (error: unknown) => error);
 
     assert.deepEqual(calls, ['POST /v1/videos']);
     assert.equal(await readFile(target, 'utf8'), 'original');
@@ -90,14 +94,47 @@ test('a Tela content download stays available until a single-file retry succeeds
   assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content', 'DELETE /v1/videos/job']);
 });
 
-test('a later publish failure restores existing videos and removes only newly published clips', async t => {
+test('local saves follow filesystem path traversal and preserve link targets and modes', {
+  skip: process.platform === 'win32' && 'POSIX modes and symlink traversal',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'linked takes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const actual = join(dir, 'actual');
+  const first = join(actual, 'take.mp4'), second = join(dir, 'shared.mp4');
+  await mkdir(join(actual, 'nested'), { recursive: true });
+  await fs.symlink(join(actual, 'nested'), join(dir, 'alias'));
+  await writeFile(join(dir, 'take.mp4'), 'unrelated');
+  await writeFile(first, 'first');
+  await writeFile(second, 'second');
+  await fs.chmod(first, 0o664);
+  await fs.chmod(second, 0o640);
+  const link = join(actual, 'take-2.mp4');
+  await fs.symlink('../shared.mp4', link);
+  const target = dir + '/alias/../take.mp4';
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const saved = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, target);
+  assert.deepEqual(saved.outputs.map(o => o.savedPath), [target, dir + '/alias/../take-2.mp4']);
+  assert.equal(await readFile(join(dir, 'take.mp4'), 'utf8'), 'unrelated');
+  assert.deepEqual(await readFile(first), clips[0]);
+  assert.deepEqual(await readFile(second), clips[1]);
+  assert.equal(await fs.readlink(link), '../shared.mp4');
+  assert.equal((await fs.stat(first)).mode & 0o777, 0o664);
+  assert.equal((await fs.stat(second)).mode & 0o777, 0o640);
+});
+
+test('a later publish failure restores existing videos and retries a locked new clip on Windows', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'local rollback-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(file => join(dir, file));
   await writeFile(paths[0], 'first');
   await writeFile(paths[2], 'third');
   const outputs = [...clips, clips[0]].map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  t.mock.property(process, 'platform', 'win32');
+  let rollbackAttempts = 0;
   const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (from === paths[1] && ++rollbackAttempts === 1) {
+      throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+    }
     if (to === paths[2]) {
       assert.deepEqual(await readFile(paths[0]), clips[0]);
       assert.deepEqual(await readFile(paths[1]), clips[1]);
@@ -112,6 +149,7 @@ test('a later publish failure restores existing videos and removes only newly pu
     .then(() => assert.fail('expected a failed publish'), (error: unknown) => error);
   assert.ok(error instanceof LocalVideoSaveError);
   assert.equal(error.code, 'EIO');
+  assert.equal(rollbackAttempts, 2);
   assert.equal(cleanup.mock.callCount(), 0);
   assert.equal(await readFile(paths[0], 'utf8'), 'first');
   assert.equal(await readFile(paths[2], 'utf8'), 'third');
