@@ -122,6 +122,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       assert.deepEqual((await run()).outputs[0].buffer, full);
       assert.deepEqual(await readFile(saveToPath), full);
       const encoded = gzipSync(full);
+      item[1] = gzipSync(full.subarray(0, 32));
+      item[6] = { range: 'bytes 0-' + (encoded.length - 1) + '/' + encoded.length, gzip: true, chunked: true };
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await readFile(saveToPath), full);
       item[1] = encoded;
       for (const range of ['bytes 0-31/' + encoded.length, 'bytes 0-31/32', 'bytes 1-32/33']) {
         item[6] = { range, gzip: true };

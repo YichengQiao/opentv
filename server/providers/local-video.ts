@@ -7,7 +7,7 @@ import { localFailure, localFileFailure, localResponseError } from './local-diag
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
-import { readDirectVideoOutputs, readLocalOutputBytes, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
+import { fetchLocalOutput, readDirectVideoOutputs, readLocalOutputBytes, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -499,7 +499,7 @@ async function runComfyPromptAndDownload(opts: {
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    const viewRes = await fetch(sourceUrl, {
+    const viewRes = await fetchLocalOutput(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
       signal: withTimeout(opts.signal, 120_000),
@@ -565,7 +565,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
     const state = localVideoJobState('SGLang', job.status, phase);
     if (state !== 'pending') {
-      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetch(url, {
+      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetchLocalOutput(url, {
         headers: buildAuthHeaders(sameOrigin ? opts.apiKey : undefined),
         signal: withTimeout(opts.signal, 120_000),
       }));
@@ -579,7 +579,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     if (state === 'completed') {
       // OpenAI Videos API fallback: GET /v1/videos/{id}/content
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
-      const contentRes = await fetch(contentUrl, {
+      const contentRes = await fetchLocalOutput(contentUrl, {
         method: 'GET',
         headers: buildAuthHeaders(opts.apiKey),
         signal: withTimeout(opts.signal, 120_000),
