@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
-import { detectOggContainer } from '../media/validate-media.ts';
+import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
+import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { withMediaBuffer } from '../media/media-buffer.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
@@ -200,12 +202,25 @@ function isAudioOnlyOgg(buf: Buffer): boolean {
   return open.size === 0;
 }
 
-function isZipSidecar(buffer: Buffer, header: string | null, filename: string) {
+function isArchiveSidecar(buffer: Buffer, header: string | null, filename: string) {
   const type = header?.split(';')[0].trim().toLowerCase();
+  if (type === 'application/gzip' || type === 'application/x-gzip' || /\.(?:gz|tgz)$/i.test(filename)) {
+    return buffer.length >= 18 && buffer[0] === 0x1f && buffer[1] === 0x8b && buffer[2] === 8;
+  }
   if (type !== 'application/zip' && type !== 'application/x-zip-compressed' && !/\.zip$/i.test(filename)) return false;
   // A file entry or an empty archive. Never rely on the label alone.
   const signature = buffer.toString('latin1', 0, 4);
   return buffer.length >= 22 && (signature === 'PK\x03\x04' || signature === 'PK\x05\x06');
+}
+
+// WMA and WMV share the ASF container. The filename and MIME type cannot
+// distinguish a soundtrack from a movie with an audio stream first.
+async function isAudioOnlyAsf(buffer: Buffer, signal?: AbortSignal) {
+  const { ffprobe } = await resolveMediaBinaries();
+  if (!ffprobe) return false;
+  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, 'asf'));
+  const streams = probe?.streams ?? [];
+  return streams.length > 0 && streams.every(stream => stream.codec_type === 'audio');
 }
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
@@ -263,7 +278,10 @@ export async function collectComfyOutputs(
       }
       const { buffer, header, sourceUrl } = file;
       // Only classify complete bodies. A partial video can start with an audio page.
-      if (!image && (isAudioOnlyOgg(buffer) || isZipSidecar(buffer, header, filename))) continue;
+      if (!image) {
+        if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
+        if (buffer.toString('hex', 0, 16) === '3026b2758e66cf11a6d900aa0062ce6c' && await isAudioOnlyAsf(buffer, signal)) continue;
+      }
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType) {
         outputs.push({ buffer, mimeType, sourceUrl });

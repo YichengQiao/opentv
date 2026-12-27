@@ -204,7 +204,7 @@ function localMediaArgs(header: Buffer, formats?: string) {
   return ['-protocol_whitelist', 'file', '-format_whitelist', formats, ...(jpeg ? ['-f', 'jpeg_pipe'] : [])];
 }
 
-async function runFfprobe(
+export async function runFfprobe(
   ffprobe: string,
   filePath: string,
   header: Buffer,
@@ -552,7 +552,7 @@ function hasValidWavHeader(buf: Buffer, totalSize: number): boolean {
   return foundFmt && foundData;
 }
 
-function hasValidAiffHeader(buf: Buffer, totalSize: number): boolean {
+export function hasValidAiffHeader(buf: Buffer, totalSize: number): boolean {
   if (totalSize < 46 || buf.length < 12) return false;
   if (buf.subarray(0, 4).toString('latin1') !== 'FORM') return false;
   const formType = buf.subarray(8, 12).toString('latin1');
