@@ -471,7 +471,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
       });
       const history = await readComfyHistoryEntry(histRes, promptId);
       if (history) {
-        const items = extractComfyOutputs(history.entry, opts.preferImages, opts.frameOutputs?.primary);
+        const items = extractComfyOutputs(history.entry, opts.preferImages);
         if (history.completed || items.length > 0) return items;
       }
 
@@ -488,7 +488,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
-  const sources = new Map<string, string>();
+  const sources = new Map<string, string[]>();
   const items = frameDownloads(outputItems, opts);
   const { outputs, thumbnailsConfirmed } = await collectComfyOutputBatch(items, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
@@ -497,7 +497,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    if (opts.frameOutputs && item.nodeId) sources.set(sourceUrl, item.nodeId);
+    if (opts.frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
     const viewRes = await fetch(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),

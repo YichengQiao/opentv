@@ -94,7 +94,7 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
 }
 
 export interface ComfyHistoryOutputItem {
-  nodeId?: string;
+  nodeIds?: string[];
   filename: string;
   subfolder?: string;
   type?: string;
@@ -104,7 +104,6 @@ export interface ComfyHistoryOutputItem {
 export function extractComfyOutputs(
   historyEntry: Record<string, unknown>,
   preferImages = false,
-  preferredNodes?: ReadonlySet<string>,
 ): ComfyHistoryOutputItem[] {
   const outputsObj = historyEntry.outputs as Record<string, Record<string, unknown>> | undefined;
   if (!outputsObj || typeof outputsObj !== 'object') return [];
@@ -113,7 +112,7 @@ export function extractComfyOutputs(
     ? ['images', 'files', 'gifs', 'videos', 'video']
     : ['videos', 'video', 'gifs', 'files', 'images'];
 
-  const found = new Map<string, ComfyHistoryOutputItem & { nodeId: string }>();
+  const found = new Map<string, ComfyHistoryOutputItem & { nodeIds: string[] }>();
   for (const [nodeId, nodeOut] of Object.entries(outputsObj)) {
     if (!nodeOut || typeof nodeOut !== 'object') continue;
     for (const k of keys) {
@@ -122,12 +121,11 @@ export function extractComfyOutputs(
       for (const item of list) {
         if (!item || typeof item.filename !== 'string') continue;
         const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
-        // A preview can repeat the saved file. Keep one download in its
-        // original position, attributed to the checked saver when available.
+        // A preview and several savers can report the same file. Keep its
+        // first position and every reporting node, including repeated keys.
         const previous = found.get(key);
-        if (!previous || (preferredNodes?.has(nodeId) && !preferredNodes.has(previous.nodeId))) {
-          found.set(key, { ...item, nodeId });
-        }
+        if (!previous) found.set(key, { ...item, nodeIds: [nodeId] });
+        else if (previous.nodeIds.at(-1) !== nodeId) previous.nodeIds.push(nodeId);
       }
     }
   }
@@ -215,9 +213,9 @@ export async function collectComfyOutputBatch(
   // Check both node IDs and individual files. A missing saver or a
   // failed second download cannot be treated as a confirmed thumbnail.
   const pending = new Set(confirmThumbnails);
-  let remaining = confirmThumbnails ? saved.filter(item => item.nodeId && pending.has(item.nodeId)).length : 0;
+  const remaining = new Set(saved.filter(item => item.nodeIds?.some(id => pending.has(id))));
   for (const batch of [saved, previews]) {
-    if (batch === previews && (pending.size || remaining)) break;
+    if (batch === previews && (pending.size || remaining.size)) break;
     const outputs = [];
     let missingOutput: Error | undefined;
     for (const item of batch) {
@@ -235,9 +233,9 @@ export async function collectComfyOutputBatch(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
-      if (batch === saved && item.nodeId && confirmThumbnails?.has(item.nodeId) && localImageMime(buffer)) {
-        pending.delete(item.nodeId);
-        remaining--;
+      if (remaining.has(item) && localImageMime(buffer)) {
+        for (const id of item.nodeIds ?? []) pending.delete(id);
+        remaining.delete(item);
       }
       // An empty file can come from a placeholder node, so it is not a failed clip.
       const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
@@ -258,7 +256,7 @@ export async function collectComfyOutputBatch(
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed output would shift later ones.
       if (missingOutput) throw missingOutput;
-      return { outputs, thumbnailsConfirmed: !!confirmThumbnails?.size && !pending.size && !remaining };
+      return { outputs, thumbnailsConfirmed: !!confirmThumbnails?.size && !pending.size && !remaining.size };
     }
   }
   if (downloadError) throw downloadError;

@@ -210,6 +210,59 @@ for (const engine of ['comfyui', 'freevideo']) {
     await assert.rejects(auto(), { code: 'LOCAL_OUTPUT_INVALID' });
   });
 
+  test(engine + ' keeps every saver for shared GIFs and thumbnails with one download per file', async t => {
+    const { graph, service, providerId, model, mode, image, lastImage, run, dir } = await fixture(t, engine);
+    const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
+    const preview = { class_type: 'PreviewImage', inputs: { images: ['first', 0] } };
+    const temporary = { class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format: 'image/gif', save_output: false } };
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    const png = await readFile(image);
+    const auto = () => service.generateVideo({ providerId, model, mode, image, lastImage, prompt: 'Shot' });
+    let history: object, failure = '';
+    const views: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: history } });
+      assert.equal(pathname, '/view');
+      const filename = searchParams.get('filename')!;
+      views.push(filename);
+      if (failure === filename) return new Response(null, { status: 502 });
+      return new Response(new Uint8Array(filename === 'take.gif' ? gif : png));
+    });
+    for (const temp of [false, true]) for (const shared of [false, true]) for (const reverse of [false, true]) {
+      graph({ gif: temp ? temporary : animation('pair'), preview, save, ...(shared ? { second: save } : {}) });
+      const animationFile = { filename: 'take.gif', type: temp ? 'temp' : 'output' };
+      const thumbnail = { images: [{ filename: 'still.png' }] };
+      const entries = { preview: { images: [animationFile] }, save: thumbnail, gif: { gifs: [animationFile] },
+        ...(shared ? { second: thumbnail } : {}) };
+      history = reverse ? Object.fromEntries(Object.entries(entries).reverse()) : entries;
+      failure = '';
+      views.length = 0;
+      const result = await auto();
+      assert.deepEqual(result.outputs.map(file => file.mimeType), ['image/gif']);
+      assert.deepEqual(views.sort(), ['still.png', 'take.gif']);
+      for (failure of ['still.png', 'take.gif']) {
+        views.length = 0;
+        const savedGif = !temp && failure === 'still.png';
+        await assert.rejects(auto(), savedGif ? { code: 'LOCAL_OUTPUT_INVALID' } : /HTTP 502/);
+        assert.equal(views.filter(name => name === failure).length, 1);
+        if (temp && failure === 'still.png') assert.deepEqual(views, ['still.png']);
+      }
+      if (shared) {
+        // The shared file is confirmed, but the second saver also reported a broken file.
+        failure = 'other.png';
+        history = { ...entries, second: { images: [...thumbnail.images, { filename: failure }] } };
+        await assert.rejects(auto(), temp ? /HTTP 502/ : { code: 'LOCAL_OUTPUT_INVALID' });
+      }
+    }
+    failure = '';
+    await writeFile(join(dir, 'take.mp4'), 'previous');
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.equal(await readFile(join(dir, 'take.mp4'), 'utf8'), 'previous');
+  });
+
   test(engine + ' matches generic movies and thumbnails to their own inputs alongside previews', async t => {
     const { graph, check, run, dir } = await fixture(t, engine);
     const saver = (id: string) => ({ class_type: 'CustomSaver', inputs: { images: [id, 0] } });

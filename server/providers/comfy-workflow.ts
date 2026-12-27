@@ -224,13 +224,15 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
   let confirmThumbnails: Set<string> | undefined;
   let fallbackGifs: Set<string> | undefined;
   if (kind === 'generic' && primary.size) {
-    // With no fixed destination a saved GIF can be the only animation.
-    // Never use it to cover a missing movie or to fill an explicit movie path.
-    if (groups.has('gif') && frames.preferGif === undefined) {
-      fallbackGifs = new Set(valid('gif'));
-      confirmThumbnails = primary;
-    } else if (!groups.has('gif') && groups.has('temporaryMovie')) {
+    // Require confirmed thumbnails before using a temporary result. A GIF
+    // may be the only animation on canvas, but cannot fill a movie path.
+    const gifKind = groups.has('gif') ? 'gif' : 'temporaryGif';
+    if (frames.preferGif === undefined && groups.has(gifKind)) {
+      fallbackGifs = new Set(valid(gifKind));
       confirmThumbnails = new Set(primary);
+    }
+    if (!groups.has('gif') && groups.has('temporaryMovie')) {
+      confirmThumbnails ??= new Set(primary);
       for (const id of valid('temporaryMovie')) primary.add(id);
     }
   }
@@ -276,9 +278,10 @@ function missingFrame(nodes: Iterable<ComfyNode>, frameLiteral: ReturnType<typeo
 export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromptOptions) {
   const selection = opts.frameOutputs;
   if (!selection) return items;
-  const candidates = items.filter(({ nodeId }) => !nodeId || !Object.hasOwn(opts.workflow, nodeId) || selection.checked.has(nodeId));
+  const candidates = items.filter(({ nodeIds }) => !nodeIds ||
+    nodeIds.some(id => !Object.hasOwn(opts.workflow, id) || selection.checked.has(id)));
   if (opts.preferGif) {
-    const requested = candidates.filter(item => item.nodeId && selection.primary.has(item.nodeId));
+    const requested = candidates.filter(item => item.nodeIds?.some(id => selection.primary.has(id)));
     if (requested.length && requested.every(item => item.type === 'temp')) return requested;
   }
   return candidates;
@@ -287,22 +290,26 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
 // The download collector can skip a failed transfer. Match by history node,
 // never by the surviving file's position in the result array.
 export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
-  sources: Map<string, string>, preferGif: boolean, thumbnailsConfirmed: boolean) {
+  sources: Map<string, string[]>, preferGif: boolean, thumbnailsConfirmed: boolean) {
   const { checked, primary, requireMovie } = selection;
   // Some adapters return one result under a synthetic history key. Never
   // infer identity from a single survivor of a multi-output download.
-  const single = checked.size === 1 && sources.size === 1 ? [...primary][0] : undefined;
-  const source = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? '';
-  // Keep ancillary files in history order, but discard known stale movies.
-  const files = outputs.filter(file => file.mimeType === 'image/gif' || checked.get(source(file)) !== false);
+  const single = checked.size === 1 && sources.size === 1 ? [...primary] : undefined;
+  const ids = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? [];
+  // A preview alias cannot rescue a stale movie. Another checked saver can.
+  const files = outputs.filter(file => {
+    if (file.mimeType === 'image/gif') return true;
+    const known = ids(file).filter(id => checked.has(id));
+    return !known.length || known.some(id => checked.get(id));
+  });
   let index = files.findIndex(file => {
-    const id = source(file);
-    if (preferGif) return file.mimeType === 'image/gif' && primary.has(id);
-    return primary.has(id) && (!requireMovie || file.mimeType.startsWith('video/'));
+    if (!ids(file).some(id => primary.has(id))) return false;
+    if (preferGif) return file.mimeType === 'image/gif';
+    return !requireMovie || file.mimeType.startsWith('video/');
   });
   if (index < 0 && thumbnailsConfirmed && selection.fallbackGifs) {
     const gifs = selection.fallbackGifs;
-    index = files.findIndex(file => file.mimeType === 'image/gif' && gifs.has(source(file)));
+    index = files.findIndex(file => file.mimeType === 'image/gif' && ids(file).some(id => gifs.has(id)));
   }
   if (index < 0) throw Object.assign(new Error('Local generation completed without a matching frame output'), {
     code: 'LOCAL_OUTPUT_INVALID',
