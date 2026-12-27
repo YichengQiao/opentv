@@ -3,7 +3,7 @@ import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
-import { isVideoErrorDocument } from './local-video-output.ts';
+import { isVideoErrorDocument, readLocalOutputBytes } from './local-video-output.ts';
 import { invalidLocalImage } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
@@ -168,7 +168,13 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
 }
 
-const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy']);
+const extraSidecars = new Set([
+  '.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent',
+]);
+
+function videoLabel(mime: string | null | undefined) {
+  return /^(video\/|image\/gif(?:\s*;|$))/i.test(mime?.trim() ?? '');
+}
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
@@ -178,7 +184,8 @@ function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: bool
     // ComfyUI also exports animated GIFs as video. An Ogg can hold either
     // audio or video, so keep its slot unless history identifies it as audio.
     if (ext === '.ogg') return !mime?.startsWith('audio/');
-    if (ext === '.gif' || mime === 'image/gif' || mime?.startsWith('video/')) return true;
+    // A custom node can label an MP4 as image/png. Check the filename independently.
+    if (ext === '.gif' || videoLabel(mime) || classifyDroppedFile(filename)?.assetKind === 'video') return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
@@ -189,7 +196,7 @@ function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: bool
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
 export async function collectComfyOutputs(
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
-  download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
+  download: (item: ComfyHistoryOutputItem) => Promise<{ response: Response; sourceUrl: string }>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
@@ -199,10 +206,18 @@ export async function collectComfyOutputs(
     let missingOutput: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
-      const checkSlot = couldBeOutput(item, image);
+      let checkSlot = couldBeOutput(item, image);
       let file;
       try {
-        file = await download(item);
+        const { response, sourceUrl } = await download(item);
+        const header = response.headers.get('content-type');
+        // Keep this evidence even if the range check or body read fails.
+        if (!image && videoLabel(header)) checkSlot = true;
+        if (!response.ok) {
+          await response.body?.cancel();
+          throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
+        }
+        file = { buffer: await readLocalOutputBytes(response), header, sourceUrl };
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
@@ -224,6 +239,9 @@ export async function collectComfyOutputs(
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
       if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
+      // Untyped placeholder nodes can precede the first clip. Explicit outputs and
+      // previews, or a broken entry after a clip, must keep their batch position.
+      if (!image && checkSlot && (outputs.length || item.type === 'output' || item.type === 'temp')) missingOutput ??= error;
     }
     if (outputs.length) {
       // The saver numbers files by position. Never compact a partially downloaded batch.

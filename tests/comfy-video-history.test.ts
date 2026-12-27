@@ -7,7 +7,7 @@ import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
-type File = { filename: string; type?: string | null; format?: string; status?: number; clip?: Buffer };
+type File = { filename: string; type?: string | null; format?: string; status?: number; clip?: Buffer; header?: string };
 const source = { filename: 'source.mp4', type: 'input' };
 const trim = { filename: 'trim.mp4', type: 'temp' };
 const crop = { filename: 'crop.mp4', type: 'temp' };
@@ -35,11 +35,13 @@ function history(t: TestContext, files: File[]) {
       return new Response(new Uint8Array(bytes.subarray(0, 32)), {
         status: 206, headers: {
           'Content-Range': 'bytes 0-31/' + bytes.length,
-          'Content-Type': file.filename.endsWith('.ogg') ? 'video/ogg' : 'application/octet-stream',
+          'Content-Type': file.header ?? 'application/octet-stream',
         },
       });
     }
-    return new Response(new Uint8Array(bytes), { status: file.status ?? 200 });
+    return new Response(new Uint8Array(bytes), {
+      status: file.status ?? 200, headers: file.header ? { 'Content-Type': file.header } : {},
+    });
   });
   return downloads;
 }
@@ -70,7 +72,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     const previous = paths.map((_, i) => clip(i));
     await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
     const read = () => Promise.all(paths.map(path => readFile(path)));
-    const saved = paths.map((_, i) => ({ filename: i + '.mp4', clip: clip(i + 3), status: 200 }));
+    const saved = paths.map((_, i) => ({ filename: i + '.mp4', type: 'output', clip: clip(i + 3), status: 200 }));
     const previews = paths.map((_, i) => ({ filename: 'preview-' + i + '.mp4', type: 'temp', clip: clip(i + 6), status: 200 }));
     const downloads = history(t, [...saved, ...previews]);
     const service = new ProviderService(join(dir, 'config.json'));
@@ -79,13 +81,26 @@ for (const engine of ['comfyui', 'freevideo']) {
     const run = () => service.generateVideo({
       model: request.model, prompt: request.prompt, providerId: id, requiredProviderId: id, saveToPath: paths[0],
     });
-    saved[1].status = 206;
-    for (const [filename, format] of [['1.mp4', undefined], ['1.ogg', undefined], ['1.ogg', 'video/ogg']] as const) {
-      Object.assign(saved[1], { filename, format });
+    const middle = { ...saved[1], format: undefined, header: undefined };
+    for (const file of [
+      { status: 206 },
+      { status: 206, filename: '1.ogg', header: 'video/ogg' },
+      { status: 206, filename: '1.ogg', format: 'video/ogg' },
+      { status: 206, format: 'image/png' },
+      { status: 206, filename: '1.png', format: 'image/png', header: 'VIDEO/MP4; codecs=avc1' },
+      { header: 'text/html', clip: Buffer.from('<html>failed</html>') },
+      { filename: '1.ogg', header: 'audio/ogg', clip: Buffer.from('OggS') },
+    ]) {
+      Object.assign(saved[1], middle, file);
       await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
       assert.deepEqual(await read(), previous);
     }
-    Object.assign(saved[1], { filename: '1.mp4', format: undefined });
+    Object.assign(saved[1], middle);
+    const first = saved[0].clip;
+    saved[0].clip = Buffer.from('<html>failed</html>');
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await read(), previous);
+    saved[0].clip = first;
     assert.ok(!downloads.some(name => name.startsWith('preview-')));
     saved[1].status = 502;
     await assert.rejects(run(), /HTTP 502/);
@@ -113,7 +128,8 @@ for (const filename of ['clip.GIF', 'unlabelled']) {
 for (const engine of ['comfyui', 'freevideo']) {
   it(engine + ' keeps both videos when unrelated sidecar downloads fail', async t => {
     history(t, [final, { filename: 'sound.ogg', format: 'audio/ogg', status: 404 },
-      ...['cover.png', 'notes.json', 'audio.wav', 'dialogue.ass', 'data.NPZ'].map(filename => ({ filename, status: 404 })),
+      ...['cover.png', 'notes.json', 'audio.wav', 'dialogue.ass', 'data.NPZ', 'state.safetensors', 'frame.latent']
+        .map(filename => ({ filename, status: 404 })),
       { filename: 'second.mp4' }]);
     const result = await generateLocalVideo({ ...request, notes: 'engine=' + engine });
     assert.deepEqual(result.outputs.map(output => new URL(output.sourceUrl!).searchParams.get('filename')), ['final.mp4', 'second.mp4']);
