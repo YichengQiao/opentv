@@ -1706,7 +1706,8 @@ export class WorkflowExecutor {
     plannedUpstreamNodeIds?: ReadonlySet<string>,
     signal?: AbortSignal,
     canAccessProject?: ProjectAccess,
-    referenceReview?: ReferenceReview, trace?: GenerationTrace,
+    referenceReview?: ReferenceReview,
+    { trace, checkingLimits }: { trace?: GenerationTrace; checkingLimits?: boolean } = {},
   ) {
     const conflict = lipsyncInputConflict(canvas, effectiveNode, 'zh-CN', plannedUpstreamNodeIds);
     if (conflict) throw new NodeValidationError(conflict.message, conflict.code);
@@ -1740,17 +1741,16 @@ export class WorkflowExecutor {
         'editor_missing_media',
       );
     }
-    const mediaItems = consumedMediaItems(
-      effectiveNode,
-      upstream,
-      videoMode,
-      firstFramePath,
-      lastFramePath,
-    );
     const context = this.buildModelValidationContext(effectiveNode, upstream, project, videoMode, firstFramePath, lastFramePath);
     context.referenceReview = referenceReview;
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
-    await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
+    const hasExtraReference = upstream.referenceImagePaths.some(ref => ref !== firstFramePath && ref !== lastFramePath);
+    // Missing files can mask a permanent frame limit during preflight. Always read them before dispatch.
+    const checkFrameLimit = checkingLimits && videoMode === 'image-to-video' && firstFramePath && hasExtraReference;
+    if (!checkFrameLimit) {
+      const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
+      await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
+    }
     const issue = validateResolvedNodeInputs({
       node: effectiveNode,
       deferImageModelCheck: Boolean(this.providers.validateMediaBindings),
@@ -1759,7 +1759,7 @@ export class WorkflowExecutor {
       directImageCount: videoMode === 'reference-to-video' ? upstream.referenceImagePaths.length : upstream.directImagePaths.length,
       hasDirectFirstFrame: Boolean(firstFramePath),
       hasDirectLastFrame: Boolean(lastFramePath),
-      hasExtraReference: upstream.referenceImagePaths.some((ref) => ref !== firstFramePath && ref !== lastFramePath),
+      hasExtraReference,
       directVideoCount: upstream.videoClipPaths.length,
       directAudioCount: upstream.audioTracks.length,
     });
@@ -1975,7 +1975,7 @@ export class WorkflowExecutor {
     };
     let invalidInputs: unknown;
     let inputs = accepted || pending ? undefined : await this.prepareAndValidateNodeInputs(
-      project, canvas, effectiveNode, undefined, options.signal, options.canAccessProject, options.referenceReviews?.get(nodeId), trace,
+      project, canvas, effectiveNode, undefined, options.signal, options.canAccessProject, options.referenceReviews?.get(nodeId), { trace },
     ).catch(error => { // Changed settings still check the original order. Only a new order needs valid inputs.
       if (!switched) return preflightFailure(error);
       invalidInputs = error;
@@ -2191,7 +2191,7 @@ export class WorkflowExecutor {
                 editModel, combinedPrompt, reviewInputs, imageInputs, rejectedImage } = await refreshVideoRetry(
                 this.store, this.providers, options, result.retry, order, controller.signal, state?.prompt,
                 (p, c, n) => this.prepareAndValidateNodeInputs(p, c, n, undefined, controller.signal, options.canAccessProject,
-                  options.referenceReviews?.get(nodeId), trace)));
+                  options.referenceReviews?.get(nodeId), { trace })));
             }
             if (this.store.mediaBatches) project = await this.store.getProject(project.id);
             break recheck;
@@ -3785,7 +3785,7 @@ export class WorkflowExecutor {
               if (!skipsWork) continue;
               try {
                 const { context } = await this.prepareAndValidateNodeInputs(project, initialCanvas, node, planned,
-                  options.signal, options.canAccessProject, options.referenceReviews?.get(node.id));
+                  options.signal, options.canAccessProject, options.referenceReviews?.get(node.id), { checkingLimits: true });
                 await validateBindings(this.providers, [node], options.signal,
                   new Map([[node.id, { ...context, requireProvider: !!requiredProviderId, syncBinding }]]), undefined, true);
               } catch (error) {
