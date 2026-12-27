@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload } from '../server/providers/local-video-output.ts';
 import { ProviderService } from '../server/providers/store.ts';
@@ -45,6 +47,21 @@ for (const engine of ['tela', 'sglang'] as const) {
     await writeFile(target, 'first take');
     await writeFile(second, 'second take');
     const valid = VALID_MP4_BUFFER.toString('base64');
+    const tools = await resolveMediaBinaries();
+    const { ffmpeg, ffprobe } = tools;
+    assert.ok(ffmpeg && ffprobe);
+    const encode = async (format: string, codec: string) => {
+      const file = join(dir, 'sample.' + format);
+      const input = codec === 'aac' ? 'anullsrc=r=8000:cl=mono' : 'testsrc2=size=64x64:rate=24';
+      execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', input, '-t', '2', '-c', codec, '-f', format, file]);
+      return readFile(file);
+    };
+    const damaged = Buffer.from(VALID_MP4_BUFFER);
+    const mdat = damaged.indexOf('mdat');
+    assert.ok(mdat > 0);
+    damaged.fill(0, mdat + 4);
+    const audioOnly = await encode('mp4', 'aac');
+    let sample = damaged;
     // An empty MP4 free box distinguishes the two clips without changing the frames.
     const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
     const invalidDownloads = new Map([
@@ -69,6 +86,7 @@ for (const engine of ['tela', 'sglang'] as const) {
         return res.writeHead(200, { 'Content-Type': 'video/mp4; charset=binary' }).end(VALID_MP4_BUFFER);
       }
       if (route === 'GET /other.mp4') return res.writeHead(200, { 'Content-Type': 'video/mp4' }).end(alternate);
+      if (route === 'GET /sample') return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(sample);
       if (route === 'GET /download') return res.writeHead(200, { 'Content-Type': 'application/download' }).end(VALID_MP4_BUFFER);
       const invalid = invalidDownloads.get(req.url ?? '');
       if (invalid) return res.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(invalid);
@@ -113,7 +131,24 @@ for (const engine of ['tela', 'sglang'] as const) {
       providerId, requiredProviderId: providerId, model: 'local-h3', prompt: 'rain', saveToPath: target,
     });
 
+    // Simulate partial installations using the resolver's process-local cache.
+    try {
+      for (const probe of [ffprobe, undefined]) {
+        Object.assign(tools, { ffmpeg: undefined, ffprobe: probe });
+        sample = probe ? damaged : audioOnly;
+        result = { outputs: ['/valid.mp4', '/sample'] };
+        calls.length = 0;
+        await assert.rejects(run(), { code: 'FFMPEG_UNAVAILABLE', message: /Install FFmpeg/ });
+        assert.deepEqual(calls, ['POST /v1/videos', 'GET /valid.mp4']);
+        assert.equal(await readFile(target, 'utf8'), 'first take');
+        assert.equal(await readFile(second, 'utf8'), 'second take');
+      }
+    } finally {
+      Object.assign(tools, { ffmpeg, ffprobe });
+    }
+    sample = damaged;
     for (const [body, downloads, contentType] of [
+      [{ outputs: ['/valid.mp4', '/sample'] }, ['GET /valid.mp4', 'GET /sample']],
       [{}, ['GET /v1/videos/job/content'], 'html'],
       [{ video_url: '/error.mp4' }, ['GET /error.mp4']],
       [{ outputs: ['/valid.mp4', '/error.mp4'] }, ['GET /valid.mp4', 'GET /error.mp4']],
@@ -154,6 +189,15 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.deepEqual(calls, ['POST /v1/videos', ...downloads]);
       assert.equal(await readFile(target, 'utf8'), 'first take');
       assert.equal(await readFile(second, 'utf8'), 'second take');
+    }
+
+    for (const [format, codec] of [['ogg', 'libtheora'], ['avi', 'mpeg4'], ['mpegts', 'mpeg2video']]) {
+      sample = await encode(format, codec);
+      result = { video_url: '/sample' };
+      calls.length = 0;
+      await run();
+      assert.deepEqual(await readFile(target), sample);
+      assert.deepEqual(calls, ['POST /v1/videos', 'GET /sample', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
     }
 
     // A single empty inline field can be a placeholder for a separate download.

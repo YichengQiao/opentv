@@ -1,4 +1,5 @@
-import { validateProviderMediaInput } from '../media/validate-media.ts';
+import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { inspectLocalVideoOutput } from '../media/validate-media.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
@@ -22,14 +23,23 @@ export function isVideoErrorDocument(buffer: Buffer) {
 async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
   signal?.throwIfAborted();
   requireVideoBytes(buffer);
-  // A successful download can still contain audio, an error or a truncated clip.
+  // Metadata alone cannot prove that a clip contains decodable frames.
+  const { ffmpeg, ffprobe } = await resolveMediaBinaries();
+  signal?.throwIfAborted();
+  if (!ffmpeg) {
+    throw localFailure(Object.assign(new Error('Install FFmpeg or set FFMPEG_PATH to verify local video downloads.'), {
+      code: 'FFMPEG_UNAVAILABLE',
+    }), 'output');
+  }
+  let check;
   try {
-    await validateProviderMediaInput(buffer, 'video', { signal, selfContained: true });
+    check = await inspectLocalVideoOutput(buffer, { ffmpeg, ffprobe }, signal);
   } catch {
     signal?.throwIfAborted();
-    throw invalidVideoError('Local H3 returned an invalid video file.');
+    throw invalidVideoError('Could not check the downloaded video. Check temporary storage and retry.');
   }
   signal?.throwIfAborted();
+  if (!check.ok) throw invalidVideoError('Cannot decode local video. Check the output and FFmpeg codec support.');
 }
 
 export interface LocalVideoJob {

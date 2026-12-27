@@ -2,8 +2,8 @@ import { mediaInputError } from './asset-access.ts';
 import { templateCacheInputs } from '../projects/asset-paths.ts';
 import { FileCache } from '../file-cache.ts';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
-import { mkdtemp, open, rm, stat, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { open, stat } from 'node:fs/promises';
+import { withMediaBuffer } from './media-buffer.ts';
 import path from 'node:path';
 import {
   collectCanvasMediaRefs,
@@ -743,7 +743,7 @@ export async function validateMediaFile(
     return { ok: false, kind, reason: 'corrupt', detail: 'Invalid template media size' };
   }
   const formats = options.templateMedia || options.selfContained ? remakeFormats[kind] : undefined;
-  const inspect = () => inspectMediaFile(absPath, kind, info, signal, options.binaries, formats, options.templateMedia);
+  const inspect = () => inspectMediaFile(absPath, kind, info, signal, options.binaries, formats, options.templateMedia ? 'template' : 'input');
   // Execution preflight stays authoritative even after a transient decoder failure.
   return options.cacheHealth && !options.binaries && !options.selfContained
     ? healthCache.read(absPath, inspect, info, formats ?? kind)
@@ -754,8 +754,9 @@ async function inspectMediaFile(
   absPath: string, kind: MediaInputKind, info: { size: number }, signal?: AbortSignal,
   binaries?: { ffmpeg?: string | null; ffprobe?: string | null },
   formats?: string,
-  requireProbe = false,
+  purpose: 'template' | 'input' | 'video-output' = 'input',
 ): Promise<MediaFileValidationResult> {
+  const requireProbe = purpose === 'template';
   let container;
   try {
     container = await inspectContainer(absPath, info.size, kind, signal);
@@ -848,7 +849,7 @@ async function inspectMediaFile(
 
   if (ffmpeg) {
     const decoded = await decodeWithFfmpeg(ffmpeg, absPath, kind, container.header, signal, formats);
-    if (!decoded.ok && !decoded.missingDecoder) {
+    if (!decoded.ok && (purpose === 'video-output' || !decoded.missingDecoder)) {
       return { ok: false, kind, reason: 'corrupt', sizeBytes: info.size, detail: `FFmpeg failed to decode ${kind}` };
     }
   }
@@ -941,16 +942,15 @@ async function validateMediaBuffer(
     return new NodeValidationError(message, code);
   };
   if (!buffer.length) throw invalid('empty');
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'opentv-media-check-'));
-  try {
-    const ext = kind === 'image' ? '.bin' : kind === 'video' ? '.mp4' : '.audio';
-    const tmpFile = path.join(dir, `input${ext}`);
-    await writeFile(tmpFile, buffer);
-    const check = await validateMediaFile(tmpFile, kind, options);
-    if (!check.ok) throw invalid(check.reason ?? 'corrupt');
-  } finally {
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  }
+  const check = await withMediaBuffer(buffer, kind, file => validateMediaFile(file, kind, options));
+  if (!check.ok) throw invalid(check.reason ?? 'corrupt');
+}
+
+// Only generated clips get extra demuxers. Probing and decoding remain file-only.
+export function inspectLocalVideoOutput(buffer: Buffer, binaries: { ffmpeg: string; ffprobe?: string }, signal?: AbortSignal) {
+  const formats = remakeFormats.video + ',ogg,avi,mpegts,flv';
+  return withMediaBuffer(buffer, 'video', file =>
+    inspectMediaFile(file, 'video', { size: buffer.length }, signal, binaries, formats, 'video-output'));
 }
 
 export async function validateProviderMediaInput(
