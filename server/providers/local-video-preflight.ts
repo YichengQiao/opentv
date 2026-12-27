@@ -119,7 +119,23 @@ function modelOptions(node: unknown, key: string) {
   if (Array.isArray(choices) && choices.every(value => typeof value === 'string' && value.trim())) return choices as string[];
 }
 
-export async function comfyVideoPlan(base: string, headers: Record<string, string>, model: string, images: boolean, signal?: AbortSignal) {
+const imageSlots = ['first_frame', 'last_frame', 'reference_image'] as const;
+type ImageInputs = Record<typeof imageSlots[number], boolean>;
+
+function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: ImageInputs) {
+  const field = (name: string) => input?.required?.[name] ?? input?.optional?.[name];
+  // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
+  if (!imageSlots.some(field)) return;
+  for (const name of imageSlots) {
+    const type = field(name)?.[0];
+    const acceptsImage = typeof type === 'string' && type.split(',').some(t => ['IMAGE', '*'].includes(t.trim()));
+    if (images[name] ? !acceptsImage : input?.required?.[name]) {
+      throw new LocalVideoError('invalid_request', undefined, name);
+    }
+  }
+}
+
+export async function comfyVideoPlan(base: string, headers: Record<string, string>, model: string, images?: ImageInputs, signal?: AbortSignal) {
   const info = await discover(base + '/object_info', headers, signal);
   signal?.throwIfAborted();
   const catalog = record(info) ? info : {};
@@ -154,16 +170,18 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
 }
 
 function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: string | undefined,
-  model: string, images: boolean) {
+  model: string, images?: ImageInputs) {
   const loader = freeVideoNode ?? 'MiniMaxH3Loader';
-  const output = prepareComfyVideoOutput(catalog ?? {}, freeVideoNode ?? 'MiniMaxH3Sampler');
+  const generator = freeVideoNode ?? 'MiniMaxH3Sampler';
+  const output = prepareComfyVideoOutput(catalog ?? {}, generator);
   if (output.image < 0 && output.video < 0) throw new LocalVideoError('invalid_request');
   if (catalog) {
     const required = freeVideoNode ? [loader] : [loader, 'MiniMaxH3Sampler'];
     required.push(catalog.SaveVideo || output.image < 0 ? 'SaveVideo' : 'VHS_VideoCombine');
-    if (images) required.push('LoadImage');
+    if (images && Object.values(images).some(Boolean)) required.push('LoadImage');
     const missing = required.filter(key => !catalog[key]);
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
+    if (images) checkImageInputs(catalog[generator].input, images);
   }
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');
   if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
@@ -178,7 +196,7 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
   try {
     // Checkpoints and image inputs depend on the job.
-    await comfyVideoPlan(base, headers, '', false, signal);
+    await comfyVideoPlan(base, headers, '', undefined, signal);
   } catch (error) {
     if (!(error instanceof LocalVideoError) || !error.missingVideoNodes) throw error;
     const missingVideoNodes = error.missingVideoNodes;

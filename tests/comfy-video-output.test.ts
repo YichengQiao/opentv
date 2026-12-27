@@ -12,7 +12,7 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
 
-async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '') {
+async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '', frames?: Buffer[]) {
   const runtime = t.mock.property(process, 'env');
   runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: spec };
   const sequence: string[] = [];
@@ -22,6 +22,10 @@ async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = 
     if (route === '/object_info') {
       sequence.push('probe');
       return info instanceof Response ? info : Response.json(info);
+    }
+    if (route === '/upload/image') {
+      sequence.push('upload');
+      return Response.json({ name: sequence.length + '.png' });
     }
     if (route === '/prompt') {
       sequence.push('prompt');
@@ -36,10 +40,11 @@ async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = 
   });
   const result = await generateLocalVideo({
     notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'test', duration: 2, seed: 42,
+    image: frames?.[0], lastImage: frames?.[1], referenceImages: frames,
     beforeDispatch: async () => { sequence.push('dispatch'); },
   });
   assert.deepEqual(result.outputs[0].buffer, VALID_MP4_BUFFER);
-  assert.deepEqual(sequence, spec ? ['dispatch', 'prompt'] : ['probe', 'dispatch', 'prompt']);
+  assert.deepEqual(sequence, spec ? ['dispatch', 'prompt'] : ['probe', 'dispatch', ...(frames ?? []).map(() => 'upload'), 'prompt']);
   assert.equal(prompts.length, 1);
   return prompts[0];
 }
@@ -50,6 +55,47 @@ const h3 = { MiniMaxH3Loader: {}, MiniMaxH3Sampler: { output: ['IMAGE'] } };
 
 const framesOnly = { FreeVideoGenerate: { output: ['IMAGE'] } };
 const direct = { FreeVideoMiniMaxH3: { output: ['AUDIO', 'VIDEO'] } };
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' keeps both frames when a matching sampler only takes the first', async t => {
+    const first = { first_frame: ['IMAGE'] };
+    const info = {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: {
+        required: { model: ['STRING'], ...first }, optional: { last_frame: ['IMAGE'] },
+      } },
+      MiniMaxH3Loader: { input: { required: { model_name: [['MiniMax-H3-FL2VA']] } } },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { optional: first } },
+    };
+    const graph = await submit(t, info, engine, '', [VALID_PNG_BUFFER, Buffer.from(VALID_PNG_BUFFER)]);
+    assert.equal(graph[3].class_type, 'FreeVideoGenerate');
+    assert.deepEqual(graph[3].inputs.first_frame, ['1', 0]);
+    assert.deepEqual(graph[3].inputs.last_frame, ['2', 0]);
+  });
+}
+
+test('a text-only shot skips a generator that requires a frame', async t => {
+  const node = { output: ['VIDEO'], input: { required: { first_frame: ['IMAGE'] } } };
+  const graph = await submit(t, { FreeVideoGenerate: node, ...direct, SaveVideo });
+  assert.equal(graph[1].class_type, 'FreeVideoMiniMaxH3');
+});
+
+test('a reference with no compatible image input stops before dispatch or upload', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({
+      FreeVideoGenerate: { output: ['VIDEO'], input: { optional: { reference_image: ['STRING'] } } },
+      LoadImage: {}, SaveVideo,
+    });
+  });
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=freevideo', model: 'local/minimax-h3-ref2va', prompt: 'test', referenceImages: [VALID_PNG_BUFFER],
+    beforeDispatch: async () => { calls.push('dispatch'); },
+  }, {}), /reference_image/);
+  assert.deepEqual(calls, ['/object_info']);
+  assert.equal(await probeVideoNodes('http://localhost:8188', {}, new AbortController().signal), undefined);
+});
+
 for (const engine of ['comfyui', 'freevideo']) {
   for (const directFirst of [false, true]) {
     test(engine + ' uses the native video output with the direct generator listed ' + (directFirst ? 'first' : 'last'), async t => {

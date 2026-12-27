@@ -773,8 +773,9 @@ export async function generateLocalVideo(
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   }, env);
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
-  const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model,
-    Boolean(opts.image || opts.lastImage || opts.referenceImages?.length), opts.signal);
+  const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
+  const images = { first_frame: !!opts.image, last_frame: !!opts.lastImage, reference_image: references.length > 0 };
+  const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model, images, opts.signal);
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();
   let firstFrameName: string | undefined;
@@ -789,7 +790,6 @@ export async function generateLocalVideo(
     await opts.onProgress?.('Uploading last frame to local server...');
     lastFrameName = await uploadComfyImage('video', baseUrl, opts.apiKey, opts.lastImage, 'last_frame.png', opts.signal);
   }
-  const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
   for (const [i, ref] of references.entries()) {
     const frame = ref === opts.image ? firstFrameName : ref === opts.lastImage ? lastFrameName : undefined;
     refImageNames.push(frame ?? await uploadComfyImage('video', baseUrl, opts.apiKey, ref, `ref_${i + 1}.png`, opts.signal));
