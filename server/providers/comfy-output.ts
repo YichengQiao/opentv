@@ -227,6 +227,10 @@ export async function collectComfyOutputBatch(
     for (const item of batch) {
       attempted++;
       const gifSaver = frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id));
+      const namedGif = gifSaver && /\.gif$/i.test(item.filename);
+      // Only a lone, non-primary GIF can be omitted without shifting another numbered take.
+      const optionalGif = namedGif && batch === saved && saved.length === 2 && frameOutputs?.requireMovie &&
+        item.nodeIds?.every(id => !frameOutputs.primary.has(id));
       const { filename } = item;
       const checkImageSlot = image && couldBeImage(item);
       let file;
@@ -235,16 +239,11 @@ export async function collectComfyOutputBatch(
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
-        if (gifSaver && frameOutputs && item.nodeIds) {
-          // A lone companion GIF cannot shift a later numbered output when
-          // the other file must be a verified movie. Keep all other slots.
-          if (batch === saved && saved.length === 2 && frameOutputs.requireMovie && /\.gif$/i.test(filename) &&
-              item.nodeIds.every(id => !frameOutputs.primary.has(id))) {
-            downloadError ??= error;
-            continue;
-          }
-          missingOutput ??= error;
+        if (optionalGif) {
+          downloadError ??= error;
+          continue;
         }
+        if (gifSaver) missingOutput ??= error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
         if (checkImageSlot) missingOutput ??= error;
@@ -256,14 +255,17 @@ export async function collectComfyOutputBatch(
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
-        if (frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
-        // Check the actual GIF signature and trailer before saving any of the numbered takes.
-        if (frameOutputs && mimeType === 'image/gif' &&
+        // A GIF saver can return bad bytes even with a video content type.
+        if (frameOutputs && (namedGif || mimeType === 'image/gif') &&
             (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
-          throw invalidFrameGif();
+          if (!optionalGif) throw invalidFrameGif();
+          outputs.pop();
+          continue;
         }
+        if (frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
         continue;
       }
+      if (optionalGif) continue;
       // An empty response or a still in a saved GIF slot must not renumber the next animation.
       if (gifSaver && (!path.extname(filename) || /\.gif$/i.test(filename) || /^image\/gif\b/i.test(item.format ?? ''))) {
         missingOutput ??= invalidFrameGif();

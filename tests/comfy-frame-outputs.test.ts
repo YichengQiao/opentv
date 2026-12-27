@@ -144,7 +144,8 @@ for (const engine of ['comfyui', 'freevideo']) {
     const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
     const target = join(dir, 'take.mp4');
-    let gifFirst = false, failGif = false, thumbnail = false;
+    let gifFirst = false, thumbnail = false;
+    let gifResponse = () => new Response(new Uint8Array(gif));
     const request = t.mock.method(globalThis, 'fetch', async (url: string) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
@@ -155,7 +156,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       }
       assert.equal(pathname, '/view');
       if (searchParams.get('filename') === 'preview.gif') {
-        return failGif ? new Response(null, { status: 502 }) : new Response(new Uint8Array(gif));
+        return gifResponse();
       }
       return new Response(new Uint8Array(thumbnail ? makeValidPng() : VALID_MP4_BUFFER));
     });
@@ -169,11 +170,23 @@ for (const engine of ['comfyui', 'freevideo']) {
       await run('take.gif');
       assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
       assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), VALID_MP4_BUFFER);
-      failGif = true;
-      await writeFile(target, 'previous');
-      await run();
-      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
-      failGif = false;
+      for (gifResponse of [
+        () => new Response(null, { status: 502 }),
+        () => new Response(null),
+        () => new Response(new Uint8Array(makeValidPng())),
+        () => new Response(new Uint8Array(gif.subarray(0, -1))),
+        () => new Response(new Uint8Array([0, 1, 2, 3]), { headers: { 'content-type': 'video/mp4' } }),
+      ]) {
+        await writeFile(target, 'previous');
+        const movieOnly = await run();
+        assert.deepEqual(movieOnly.outputs.map(o => o.savedPath), [target]);
+        assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+        assert.deepEqual(await readFile(join(dir, 'take-2.gif')), gif);
+        assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), VALID_MP4_BUFFER);
+        await assert.rejects(run('take.gif'), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
+      }
+      gifResponse = () => new Response(new Uint8Array(gif));
       graph({ save, gif: animation('first') });
       await check();
       await run();
