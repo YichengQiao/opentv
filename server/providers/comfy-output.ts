@@ -223,24 +223,33 @@ function isArchiveSidecar(buffer: Buffer, header: string | null, filename: strin
 
 // A MIME type is a hint, not proof. ASF and Matroska can both start with
 // an audio stream and still contain a video track.
-const audioFormats = remakeFormats.audio + ',avi,asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
-async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
+const probeFormats = remakeFormats.audio + ',avi,asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
+async function probeOutputKind(buffer: Buffer, signal?: AbortSignal) {
   // Avoid a temporary file and a process for silent MP4s. A handler box
   // carries its track type after the flags and component type. Any possible
   // sound track still needs FFprobe to distinguish video from cover art.
   if (buffer.toString('latin1', 4, 8) === 'ftyp') {
-    if (buffer.readUInt32BE(0) === buffer.length) return false; // File type box alone has no tracks.
+    if (buffer.readUInt32BE(0) === buffer.length) return; // File type box alone has no tracks.
     const handler = buffer.indexOf('hdlr');
     if (handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' &&
-        !buffer.includes('soun')) return false;
+        !buffer.includes('soun')) return;
   }
   const { ffprobe } = await resolveMediaBinaries();
-  if (!ffprobe) return false;
-  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, audioFormats));
+  if (!ffprobe) return;
+  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, probeFormats));
   const streams = probe?.streams ?? [];
   // A cover image is reported as a video stream, even for an audio-only file.
-  return streams.some(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none')
-    && !streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1);
+  const video = streams.find(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1);
+  if (!video) {
+    if (streams.some(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none')) return 'audio';
+    return;
+  }
+  // A generic /view header can hide an audio-first movie. Reuse this probe
+  // to identify the container rather than dropping the movie with the sidecars.
+  if (!video.codec_name || video.codec_name === 'none') return;
+  const formats = probe?.format?.format_name?.split(',');
+  if (formats?.includes('matroska')) return 'video/x-matroska';
+  if (formats?.includes('avi')) return 'video/x-msvideo';
 }
 
 const httpErrors = new Set(Object.entries(STATUS_CODES).flatMap(([code, reason]) =>
@@ -252,16 +261,31 @@ function hasReportedError(value: unknown) {
   return Boolean(value);
 }
 
-// An error page can have any label, and even the MIME type of the clip. Every video
-// container has control bytes in its header, such as sizes and version numbers. Text
-// has none, except for the zero next to each Latin character in UTF-16.
-function isText(buffer: Buffer) {
+// Check a bounded prefix, including localized diagnostics from #1017.
+// An ANSI sequence can end beyond the prefix, and some tools terminate
+// their text with NULs. Interior control bytes still indicate binary data.
+function printable(text: string) {
+  const plain = stripVTControlCharacters(text).replace(/\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*)?$/, '');
+  return !/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(plain.replace(/\0+$/, ''));
+}
+
+function isText(buffer: Buffer, header: string | null) {
+  if (!buffer.length || localImageMime(buffer)) return false;
   const prefix = buffer.toString('latin1', 0, 512);
-  // Terminal colours do not make a diagnostic binary. Only strip them for
-  // the printable check, keeping the original bytes for UTF-16 detection.
-  const plain = prefix.includes('\x1b') ? stripVTControlCharacters(prefix) : prefix;
-  return /^(?:\xff\xfe|\xfe\xff)/.test(prefix) || /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(plain)
-    || /^(?:[\t\n\r -~\xa0-\xff]\0)+(?:\0\0)?$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+(?:\0\0)?$/.test(prefix);
+  // EBML, ISO BMFF and RIFF headers can also look like UTF-16 characters.
+  if (prefix.slice(4, 8) === 'ftyp' || /^(?:\x1aE\xdf\xa3|OggS\x00|fLaC|ID3[\x02-\x04])/.test(prefix)) return false;
+  if (/^(?:RIFF....(?:AVI |WAVE|WEBP)|FORM....AIF[FC])/s.test(prefix)) return false;
+  if (/^(?:\xff\xfe|\xfe\xff)/.test(prefix) || printable(prefix)) return true;
+  if (/^text\/[^;]+;.*\bcharset\s*=\s*"?utf-?16(?:le|be)?\b/i.test(header ?? '')) return true;
+  if (prefix.length % 2) return false;
+  const bytes = buffer.subarray(0, prefix.length);
+  for (const encoding of ['utf-16le', 'utf-16be']) {
+    const text = new TextDecoder(encoding).decode(bytes);
+    if (!printable(text) || text.includes('\ufffd')) continue;
+    if (/[\t\n\r -~\xa0-\xff]{2}|^[\t\n\r -~\xa0-\xff]\0*$/.test(text)) return true;
+    if (/[^\0\t\n\r -~]/.test(prefix) && /\p{L}{2}/u.test(text)) return true;
+  }
+  return false;
 }
 
 function isMetadata(value: unknown) {
@@ -421,15 +445,17 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (generic && !json) {
       // These common settings are not JSON. Match both the name and value.
       if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name) &&
-          /^(?:\d+\s*[xX\u00d7]\s*\d+|\d{3,4}[pi]|\d{1,2}k)$/i.test(text)) return true;
-      if (/^video[ _-]?codec$/.test(name) && /^[a-z][\w.-]*$/i.test(text)) return !isFailureHeading(text, true);
+          /^(?:\d+\s*[xX\u00d7]\s*\d+|(?:(?:full\s*|[fuq])?hd|sd|\d{3,4}[pi]|\d{1,2}k)(?:\s*\(\d+\s*[xX\u00d7]\s*\d+\))?)$/i.test(text)) return true;
+      if (/^video[ _-]?codec$/.test(name) && /^[a-z][\w.-]*(?:\/[\w.-]+)?$/i.test(text)) return !isFailureHeading(text, true);
       if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
       if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
         if (/^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
-        if (/^\d+:[0-5]\d:[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
+        if (/^\d+:(?:[0-5]\d:)?[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
       }
       if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name)) {
+        // Model registries also use owner/model identifiers without file extensions.
+        if (/^\w[\w.-]*\/\w[\w.-]*$/.test(text)) return isDocumentText(text);
         // Checkpoint pickers may append a short hash to the displayed path.
         const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
         if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
@@ -517,6 +543,7 @@ export async function collectComfyOutputs(
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
   for (const batch of [saved, previews]) {
     const outputs = [];
+    let unsupportedVideo: Error | undefined;
     let missingOutput: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
@@ -553,8 +580,8 @@ export async function collectComfyOutputs(
       }
       const { buffer, header, type, sourceUrl } = file;
       const videoLabel = !image && (declaresVideo(item) || outputLabel(type, false));
-      const failedClip = videoLabel && isText(buffer);
-      const mimeType = failedClip ? undefined : matchingComfyMime(buffer, header, filename, image);
+      const failedClip = videoLabel && isText(buffer, header);
+      let mimeType = failedClip ? undefined : matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image && !failedClip) {
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
@@ -563,17 +590,27 @@ export async function collectComfyOutputs(
         // Containers labelled as video can also carry a standalone soundtrack.
         const ambiguous = mimeType && /^video\/(?:mp4|webm|quicktime|x-matroska|x-msvideo|avi)$/.test(mimeType);
         if ((audioHint || ambiguous || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
-            buffer.toString('latin1', 0, 4) !== 'OggS' && await isAudioOnlySidecar(buffer, signal)) continue;
+            buffer.toString('latin1', 0, 4) !== 'OggS') {
+          const kind = await probeOutputKind(buffer, signal);
+          if (kind === 'audio') continue;
+          if (!mimeType && isGenericDownloadType(type)) mimeType = kind;
+        }
       }
       if (mimeType) {
+        if (unsupportedVideo) missingOutput ??= unsupportedVideo;
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image);
-      // A complete binary container we cannot import (for example, MKV) is still skippable.
-      if (!failedClip && !declared && ((videoLabel && buffer.length) || matchingComfyMime(buffer, header, filename, !image))) continue;
+      if (!failedClip && !declared && matchingComfyMime(buffer, header, filename, !image)) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
+      // Keep a usable clip before an unsupported trailing copy. Never shift
+      // a later video into an unresolved container's position.
+      if (!failedClip && !declared && videoLabel && buffer.length) {
+        unsupportedVideo ??= error;
+        continue;
+      }
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
       if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;

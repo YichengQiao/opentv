@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
-type File = { filename: string; type?: string | null; format?: string; status?: number; clip?: Buffer; header?: string };
+type File = { filename: string; type?: string | null; format?: string; status?: number; clip?: Buffer; header?: string; complete?: boolean };
 const source = { filename: 'source.mp4', type: 'input' };
 const trim = { filename: 'trim.mp4', type: 'temp' };
 const crop = { filename: 'crop.mp4', type: 'temp' };
@@ -31,6 +33,11 @@ function history(t: TestContext, files: File[]) {
     assert.ok(file);
     downloads.push(file.filename);
     const bytes = file.clip ?? (file.filename.endsWith('.png') ? VALID_PNG_BUFFER : VALID_MP4_BUFFER);
+    if (file.status === 206 && file.complete) {
+      const headers = new Headers({ 'Content-Range': 'bytes 0-' + (bytes.length - 1) + '/' + bytes.length });
+      if (file.header) headers.set('Content-Type', file.header);
+      return new Response(new Uint8Array(bytes), { status: 206, headers });
+    }
     if (file.status === 206) {
       return new Response(new Uint8Array(bytes.subarray(0, 32)), {
         status: 206, headers: {
@@ -155,3 +162,140 @@ it('rejects input-only history without downloading the original video', async t 
   await assert.rejects(generateLocalVideo(request), { code: 'LOCAL_OUTPUT_INVALID' });
   assert.deepEqual(downloads, []);
 });
+
+function clip(id: number) {
+  return Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, id])]);
+}
+
+async function videoBatch(t: TestContext, engine: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'comfy-takes-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(name => join(dir, name));
+  const previous = [1, 2, 3].map(clip);
+  const clips = [4, 5, 6].map(clip);
+  const files: File[] = clips.map((clip, i) => ({ filename: i + '.mp4', type: 'output', clip }));
+  history(t, files);
+  const service = new ProviderService(join(dir, 'config.json'));
+  const id = 'local-minimax-h3';
+  await service.upsertProvider({ id, kind: 'local-video', name: 'Test', enabled: true, baseUrl, notes: 'engine=' + engine });
+  const save = () => service.generateVideo({
+    model: request.model, prompt: request.prompt, providerId: id, requiredProviderId: id, saveToPath: paths[0],
+  });
+  const read = () => Promise.all(paths.map(path => readFile(path)));
+  const reset = () => Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+  return { dir, files, clips, save, previous, read, reset };
+}
+
+// Carry forward the localized warnings and terminal formatting cases from #1017.
+function encodedWarnings(): Buffer[] {
+  const messages = [
+    'Gateway \u2013 unavailable', 'Gateway \u7f51\u5173\u9519\u8bef', '\u7f51\u5173\u9519\u8bef', '\u7f51\u5173\u9519\u8bef\0',
+    '\u7f51\u5173\u9519\u8bef\0\0', '\u274c \u7f51\u5173\u9519\u8bef', '\u26a0\ufe0f \u7f51\u5173\u9519\u8bef',
+    '\u26a0\ufe0f \u041e\u0448\u0438\u0431\u043a\u0430 \u0448\u043b\u044e\u0437\u0430',
+    '\u26a0\ufe0f \uac8c\uc774\ud2b8\uc6e8\uc774 \uc624\ub958', '\u274c \u062e\u0637\u0623 \u0641\u064a \u0627\u0644\u0628\u0648\u0627\u0628\u0629',
+  ];
+  return [
+    ...messages.flatMap(message => [Buffer.from(message, 'utf16le'), Buffer.from(message, 'utf16le').swap16()]),
+    Buffer.from('Error reading file\0'), Buffer.from('Bad gateway\0\0'), Buffer.from('\x1b[31mBad gateway\x1b'),
+    Buffer.from('\x1b[0m'), Buffer.from('\x1b[31m<html>Unavailable</html>\x1b[0m'),
+    ...[502, 503, 504, 505, 506, 507, 508].map(n => Buffer.from('\x1b[31m' + 'x'.repeat(n) + '\x1b[0m')),
+  ];
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' preserves three takes on encoded warnings and saves complete retries in order', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    for (const status of [200, 206]) {
+      for (const file of files) Object.assign(file, { status, complete: true });
+      for (const slot of [0, 1]) {
+        await reset();
+        const original = files[slot];
+        for (const body of encodedWarnings()) {
+          files[slot] = { ...original, clip: body, header: 'video/mp4' };
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+        }
+        for (const charset of ['utf-16le', 'utf-16be']) {
+          const warning = Buffer.from('\u7f51\u5173\u9519\u8bef', 'utf16le');
+          files[slot] = { ...original, header: 'text/plain; charset=' + charset,
+            clip: charset === 'utf-16le' ? warning : warning.swap16() };
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+        }
+        files[slot] = original;
+        await save();
+        assert.deepEqual(await read(), clips);
+      }
+      await reset();
+      files[0] = { ...files[0], clip: Buffer.alloc(0), status: 200 };
+      await save();
+      assert.deepEqual(await read(), [clips[1], clips[2], previous[2]]);
+      files[0].clip = clips[0];
+    }
+  });
+
+  it(engine + ' preserves real Matroska and AVI tracks without video headers', async t => {
+    const { dir, files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    await reset();
+    files[1] = { filename: 'broken.mkv', clip: Buffer.from('1a45dfa39f4286810142f78101', 'hex'), header: 'application/octet-stream' };
+    await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await read(), previous);
+    for (const [ext, format] of [['mkv', 'video/x-matroska'], ['avi', 'video/x-msvideo']]) {
+      const encode = async (video: boolean) => {
+        const path = join(dir, (video ? 'movie.' : 'sound.') + ext);
+        const picture = ['-f', 'lavfi', '-i', 'color=blue:s=64x64:r=8:d=0.25', '-map', '0:a', '-map', '1:v', '-c:v', 'mpeg4'];
+        execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=0.25',
+          ...(video ? picture : []), '-c:a', 'pcm_s16le', path]);
+        return readFile(path);
+      };
+      const movie = await encode(true), track = await encode(false);
+      const gif: Buffer = execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=s=32x32:r=8:d=0.25', '-f', 'gif', 'pipe:1']);
+      files.splice(0, files.length, { filename: 'animation.gif', clip: gif, header: 'image/gif' },
+        { filename: 'frame.png' }, { filename: 'movie.' + ext, clip: movie, header: format },
+        { filename: 'audio.' + ext, clip: track }, { filename: 'metadata.json', clip: Buffer.from('{}') },
+        { filename: 'last.mp4', clip: clips[2] });
+      const mixed = await generateLocalVideo({ ...request, notes: 'engine=' + engine });
+      assert.deepEqual(mixed.outputs.map(output => output.buffer), [gif, movie, clips[2]]);
+      files.splice(0, files.length, ...clips.map((clip, i) => ({ filename: i + '.mp4', clip })));
+      for (const header of [undefined, 'application/octet-stream', 'application/x-download']) {
+        await reset();
+        files[1] = { filename: 'take.' + ext, clip: movie, header, format, status: 206 };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), previous);
+        files[1].complete = true;
+        const result = await save();
+        assert.equal(result.outputs[1].mimeType, format);
+        assert.deepEqual(await read(), [clips[0], movie, clips[2]]);
+        files[1] = { filename: 'unlabelled', clip: movie, header };
+        await save();
+        assert.deepEqual(await read(), [clips[0], movie, clips[2]]);
+        await reset();
+        files[1].clip = track;
+        await save();
+        assert.deepEqual(await read(), [clips[0], clips[2], previous[2]]);
+      }
+    }
+  });
+
+  it(engine + ' saves clips around untyped model and display settings', async t => {
+    const { files, clips, save, read, reset } = await videoBatch(t, engine);
+    for (const [filename, value] of [
+      ['resolution', 'HD'], ['resolution', 'Full HD'], ['resolution', '720p (1280x720)'],
+      ['model', 'black-forest-labs/FLUX.1-dev'], ['duration', '00:05'], ['video_codec', 'H.264/AVC'],
+    ]) {
+      for (const header of [undefined, 'application/octet-stream']) {
+        await reset();
+        files[1] = { filename, clip: Buffer.from(value), header };
+        const result = await save();
+        assert.equal(result.outputs.length, 2);
+        assert.deepEqual((await read()).slice(0, 2), [clips[0], clips[2]]);
+      }
+    }
+    const saved = await read();
+    files[1] = { filename: 'model', clip: Buffer.from('{"message":"Video not found"}') };
+    await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await read(), saved);
+  });
+}

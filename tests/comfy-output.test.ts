@@ -205,7 +205,8 @@ it('preserves legacy image and video formats without specific MIME headers', asy
     ['a.jpg', 'image/jpeg'], ['b.jpeg', 'image/jpeg'], ['c.webp', 'image/webp'], ['d.gif', 'image/gif'],
     ['e.mov', 'video/quicktime'], ['f.webm', 'video/webm'],
   ];
-  const opts = await workflow(t, formats.map(([name]) => [name, Buffer.from('fixture\0')]));
+  // A binary free box has no format signature. NUL-terminated text is a diagnostic.
+  const opts = await workflow(t, formats.map(([name]) => [name, Buffer.from('0000000866726565', 'hex')]));
   const image = await generateLocalImage(opts);
   const video = await generateLocalVideo(opts);
   assert.deepEqual(image.outputs.map(o => o.mimeType), formats.slice(0, 4).map(([, mime]) => mime));
@@ -221,7 +222,7 @@ it('propagates download cancellation', async t => {
 it('uses signatures without labels and preserves specific MIME for other formats', async t => {
   const opts = await workflow(t, [
     ['a', png], ['b', mp4], ['c', Buffer.from('000000186674797061766966', 'hex'), 'image/avif'],
-    ['d', Buffer.from('fixture\0'), 'VIDEO/X-MATROSKA; version=1'],
+    ['d', Buffer.from('0000000866726565', 'hex'), 'VIDEO/X-MATROSKA; version=1'],
   ]);
   const image = await generateLocalImage(opts);
   const video = await generateLocalVideo(opts);
