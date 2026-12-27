@@ -93,6 +93,26 @@ for (const engine of ['comfyui', 'freevideo']) {
   });
 }
 
+test('a generator without a model list does not hide a matching standard loader', async t => {
+  const graph = await submit(t, {
+    FreeVideoGenerate: { output: ['VIDEO'] },
+    MiniMaxH3Loader: { input: { required: { model_name: [['MiniMax-H3-FL2VA']] } } },
+    MiniMaxH3Sampler: { output: ['AUDIO', 'VIDEO'] }, SaveVideo,
+  }, 'freevideo');
+  assert.equal(graph[1].inputs.model_name, 'MiniMax-H3-FL2VA');
+  assert.deepEqual(graph[3].inputs.video, ['2', 1]);
+});
+
+test('a generator with a free-text model defers to a confirmed checkpoint', async t => {
+  const graph = await submit(t, {
+    FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] } } },
+    MiniMaxH3Generate: { output: ['VIDEO'], input: { optional: { model: [['MiniMax-H3-FL2VA']] } } },
+    SaveVideo,
+  });
+  assert.equal(graph[1].class_type, 'MiniMaxH3Generate');
+  assert.equal(graph[1].inputs.model, 'MiniMax-H3-FL2VA');
+});
+
 test('ambiguous generator choices do not hide a matching standard loader', async t => {
   const choices = ['MiniMax-H3-FL2VA-4bit', 'MiniMax-H3-FL2VA-8bit'];
   const graph = await submit(t, {

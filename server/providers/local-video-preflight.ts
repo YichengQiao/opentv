@@ -143,7 +143,6 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       // Never switch to an unlisted dropdown value or guess a missing checkpoint.
       if (firstError && (choices || firstError.code === 'local_video_engine_not_ready')) continue;
       // Preserve the original alias as a last resort on older servers.
-      if (!choices && !unconfirmed) return plan;
       unconfirmed ??= plan;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
