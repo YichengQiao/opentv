@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import type { FileHandle } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -186,22 +188,103 @@ test('shared videos retain their owner, group and permissions after rollback and
   await checkAccess();
 });
 
-test('an explicit collaborator ACL survives both rollback and successful replacement', {
-  skip: process.platform !== 'linux' && 'Linux access ACLs',
-}, async t => {
+test('a collaborator can update a writable video without permission to change ownership', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared owner-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), alias = join(dir, 'shared.mp4');
+  await writeFile(first, 'original');
+  await fs.link(first, alias);
+  // Simulate the other UID and an unprivileged writer without requiring root.
+  const original = await fs.stat(first);
+  const sample = await fs.open(first, 'r');
+  const proto = Object.getPrototypeOf(sample);
+  await sample.close();
+  const { lstat } = fs, { stat } = proto;
+  const owner = t.mock.method(fs, 'lstat', async (file: string) => {
+    const info = await lstat(file);
+    if (file === first) info.uid = original.uid + 1;
+    return info;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { owner.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.method(proto, 'stat', async function(this: FileHandle) {
+    const info = await stat.call(this);
+    if (info.dev === original.dev && info.ino === original.ino) info.uid = original.uid + 1;
+    return info;
+  });
+  const chown = t.mock.method(proto, 'chown', async () => {
+    throw Object.assign(new Error('not the owner'), { code: 'EPERM' });
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first);
+  assert.equal(chown.mock.callCount(), 0);
+  assert.deepEqual(await readFile(alias), clips[0]);
+  assert.equal((await fs.stat(first)).ino, original.ino);
+});
+
+test('a short write followed by an error restores both existing clips before retry', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'partial clips-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'first');
+  await writeFile(second, 'the longer original second clip');
+  const sample = await fs.open(second, 'r');
+  const proto = Object.getPrototypeOf(sample);
+  await sample.close();
+  const { write } = proto;
+  const fault = t.mock.method(proto, 'write', async function(this: FileHandle, data: Buffer, offset: number, length: number, position: number) {
+    if (data === clips[1]) {
+      if (!offset) return write.call(this, data, offset, 12, position);
+      assert.deepEqual(await readFile(first), clips[0]);
+      assert.deepEqual((await readFile(second)).subarray(0, 12), data.subarray(0, 12));
+      throw Object.assign(new Error('write failed'), { code: 'EIO' });
+    }
+    return write.call(this, data, offset, length, position);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first)
+    .then(() => assert.fail('expected a partial write'), (error: unknown) => error);
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.equal(await readFile(first, 'utf8'), 'first');
+  assert.equal(await readFile(second, 'utf8'), 'the longer original second clip');
+  fault.mock.restore();
+  await error.retrySave();
+  assert.deepEqual(await readFile(first), clips[0]);
+  assert.deepEqual(await readFile(second), clips[1]);
+});
+
+test('an explicit access entry survives both rollback and a successful save', async t => {
   const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared clips-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
   await writeFile(first, 'original');
-  const collaborator = (await fs.stat(first)).uid === 65432 ? '65431' : '65432';
-  const setup = spawnSync('setfacl', ['-m', 'u:' + collaborator + ':rw', first], { encoding: 'utf8' });
-  if ((setup.error as NodeJS.ErrnoException)?.code === 'ENOENT' || /not supported/i.test(setup.stderr)) {
-    return t.skip('requires setfacl and an ACL-capable filesystem');
+  let acl: () => string;
+  if (process.platform === 'win32') {
+    const sid = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/S-1-[\d-]+/)?.[0];
+    assert.ok(sid);
+    acl = () => execFileSync('icacls.exe', [first], { encoding: 'utf8' });
+    const inherited = acl();
+    execFileSync('icacls.exe', [first, '/grant:r', '*' + sid + ':(M)']);
+    assert.notEqual(acl(), inherited);
+  } else if (process.platform === 'darwin') {
+    const user = execFileSync('id', ['-un'], { encoding: 'utf8' }).trim();
+    execFileSync('chmod', ['+a', 'user:' + user + ' allow read,write', first]);
+    acl = () => execFileSync('ls', ['-le', first], { encoding: 'utf8' }).split('\n').slice(1).join('\n');
+    assert.match(acl(), /allow/);
+  } else if (process.platform === 'linux') {
+    const collaborator = (await fs.stat(first)).uid === 65432 ? '65431' : '65432';
+    const setup = spawnSync('setfacl', ['-m', 'u:' + collaborator + ':rw', first], { encoding: 'utf8' });
+    if ((setup.error as NodeJS.ErrnoException)?.code === 'ENOENT' || /not supported/i.test(setup.stderr)) {
+      return t.skip('requires setfacl and an ACL-capable filesystem');
+    }
+    assert.equal(setup.status, 0, setup.stderr);
+    acl = () => execFileSync('getfacl', ['-cpn', first], { encoding: 'utf8' });
+    assert.ok(acl().includes('user:' + collaborator + ':rw-'));
+  } else {
+    return t.skip('no ACL fixture for this platform');
   }
-  assert.equal(setup.status, 0, setup.stderr);
-  const acl = () => execFileSync('getfacl', ['-cpn', first], { encoding: 'utf8' });
   const original = acl();
-  assert.ok(original.includes('user:' + collaborator + ':rw-'));
   const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
     if (to === second) {
       assert.deepEqual(await readFile(first), clips[0]);
@@ -224,7 +307,6 @@ test('a later publish failure restores existing videos and retries a locked new 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(file => join(dir, file));
   await writeFile(paths[0], 'first');
-  await writeFile(paths[2], 'third');
   const outputs = [...clips, clips[0]].map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   t.mock.property(process, 'platform', 'win32');
   let rollbackAttempts = 0;
@@ -249,8 +331,7 @@ test('a later publish failure restores existing videos and retries a locked new 
   assert.equal(rollbackAttempts, 2);
   assert.equal(cleanup.mock.callCount(), 0);
   assert.equal(await readFile(paths[0], 'utf8'), 'first');
-  assert.equal(await readFile(paths[2], 'utf8'), 'third');
-  assert.deepEqual((await readdir(dir)).sort(), ['take-3.mp4', 'take.mp4']);
+  assert.deepEqual(await readdir(dir), ['take.mp4']);
   fault.mock.restore();
   await error.retrySave();
   assert.equal(cleanup.mock.callCount(), 1);

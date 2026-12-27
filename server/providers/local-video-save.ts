@@ -1,8 +1,7 @@
 import { constants, type Stats } from 'node:fs';
 import { access, readlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
-import { runCommand } from '../child-processes.ts';
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -75,85 +74,112 @@ async function resolveTarget(savedPath: string) {
   }
 }
 
-async function preserveAccess(handle: FileHandle, original: Stats, source: string, staged: string) {
-  const mode = original.mode & 0o777;
-  if (process.platform === 'win32') return handle.chmod(mode);
-  const sameOwner = (s: Stats) => s.uid === original.uid && s.gid === original.gid;
-  if (!sameOwner(await handle.stat())) await handle.chown(original.uid, original.gid);
-  // chmod alone can reproduce the ACL mask while dropping named collaborators.
-  // Copy access permissions without copying the old video over the new bytes.
-  if (process.platform === 'linux') {
-    await runCommand('/bin/cp', ['--attributes-only', '--preserve=mode', '--', source, staged], { timeout: 10_000 });
-  } else {
-    await handle.chmod(mode);
+type Undo = () => Promise<void>;
+
+async function overwrite(handle: FileHandle, data: Buffer, progress?: (written: number) => void) {
+  let offset = 0;
+  while (offset < data.length) {
+    const { bytesWritten } = await handle.write(data, offset, data.length - offset, offset);
+    if (!bytesWritten) throw new Error('The video write made no progress.');
+    offset += bytesWritten;
+    progress?.(offset);
   }
-  const saved = await handle.stat();
-  if (!sameOwner(saved) || (saved.mode & 0o777) !== mode) {
-    throw Object.assign(new Error('Cannot preserve video file access.'), { code: 'EACCES' });
+  // Leave the old tail in place until every new byte has been written.
+  await handle.truncate(data.length);
+}
+
+async function checkPrefix(handle: FileHandle, data: Buffer, length: number) {
+  const chunk = Buffer.allocUnsafe(Math.min(length, 64 * 1024));
+  for (let offset = 0; offset < length;) {
+    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, length - offset), offset);
+    if (!bytesRead || !chunk.subarray(0, bytesRead).equals(data.subarray(offset, offset + bytesRead))) {
+      throw new Error('The video was edited during the save.');
+    }
+    offset += bytesRead;
   }
+}
+
+// A replacement inode would lose the original ACL or require a privileged
+// ownership change. Keep the writable handle pinned through rollback instead.
+async function updateExisting(file: Destination, handle: FileHandle, backup: string, undo: Undo[]) {
+  let written = 0;
+  let after: Stats | undefined;
+  undo.push(async () => {
+    if (!written && file.buffer.length) return;
+    if (!after) throw new Error('Cannot verify the partially written video.');
+    const original = await readFile(backup);
+    await checkPrefix(handle, file.buffer, written);
+    await guards(file.target, after).beforeRename();
+    assertActiveLibrary();
+    await overwrite(handle, original);
+  });
+  try {
+    await overwrite(handle, file.buffer, count => { written = count; });
+  } finally {
+    after = await handle.stat();
+  }
+  await guards(file.target, after).beforeRename();
 }
 
 async function publish(outputs: Destination[]) {
   const stages = new Map<string, string>();
+  const handles: FileHandle[] = [];
+  const identities = new Set<string>();
   const files = [];
   let keepBackups = false;
   try {
     for (const [i, output] of outputs.entries()) {
-      const { target, savedPath } = output;
+      const { target } = output;
       const dir = path.dirname(target);
       let stage = stages.get(dir);
       if (!stage) {
         stage = await mkdtemp(path.join(dir, '.opentv-video-'));
         stages.set(dir, stage);
       }
-      const next = path.join(stage, String(i));
       const previous = await existing(target);
-      if (previous && !previous.isFile()) {
-        throw Object.assign(new Error('Expected a video file destination.'), { code: previous.isDirectory() ? 'EISDIR' : 'EINVAL' });
-      }
-      // A writable directory alone would allow rename to replace a read-only file.
-      if (previous) await access(target, constants.W_OK);
-      // The final rename either succeeds or leaves its target untouched.
-      const backup = previous && i < outputs.length - 1 ? path.join(stage, i + '.old') : undefined;
-      if (backup && previous) {
-        await copyFile(target, backup, constants.COPYFILE_FICLONE);
-        const original = await open(backup, 'r');
-        try {
-          await preserveAccess(original, previous, target, backup);
-        } finally {
-          await original.close();
+      if (previous) {
+        if (!previous.isFile()) {
+          throw Object.assign(new Error('Expected a video file destination.'), { code: previous.isDirectory() ? 'EISDIR' : 'EINVAL' });
         }
+        const identity = previous.dev + ':' + previous.ino;
+        if (identities.has(identity)) throw new Error('Multiple clips resolve to the same file.');
+        identities.add(identity);
+        const handle = await open(target, 'r+');
+        handles.push(handle);
+        const opened = await handle.stat();
+        if (opened.dev !== previous.dev || opened.ino !== previous.ino) throw new Error('The video destination changed.');
+        const backup = path.join(stage, i + '.old');
+        await copyFile(target, backup, constants.COPYFILE_FICLONE);
+        await access(backup, constants.R_OK);
+        files.push({ ...output, previous, backup, handle });
+      } else {
+        const next = path.join(stage, String(i));
+        await writeFile(next, output.buffer, { flag: 'wx' });
+        files.push({ ...output, previous, next, staged: await lstat(next) });
       }
-      const handle = await open(next, 'wx');
-      try {
-        await handle.writeFile(output.buffer);
-        if (previous) await preserveAccess(handle, previous, target, next);
-      } finally {
-        await handle.close();
-      }
-      files.push({ target, savedPath, next, backup, previous, staged: await lstat(next) });
     }
 
-    const published = [];
+    const undo: Undo[] = [];
     try {
       for (const file of files) {
         const check = guards(file.target, file.previous);
-        await renameWithRetry(file.next, file.target, {
-          ...check, beforeRename: async () => {
-            if (await resolveTarget(file.savedPath) !== file.target) throw new Error('The video destination changed.');
-            await check.beforeRename();
-          },
-        });
-        published.push(file);
+        const beforeRename = async () => {
+          if (await resolveTarget(file.savedPath) !== file.target) throw new Error('The video destination changed.');
+          await check.beforeRename();
+        };
+        if (file.previous) {
+          await beforeRename();
+          assertActiveLibrary();
+          await updateExisting(file, file.handle, file.backup, undo);
+        } else {
+          await renameWithRetry(file.next, file.target, { ...check, beforeRename });
+          undo.push(() => renameWithRetry(file.target, file.next, guards(file.target, file.staged)));
+        }
       }
     } catch (error) {
-      for (const file of published.reverse()) {
+      for (const restore of undo.reverse()) {
         try {
-          const check = guards(file.target, file.staged);
-          // Move new clips back to staging so transient Windows locks get the
-          // same guarded retries as restores, then remove them with the stage.
-          if (file.backup) await renameWithRetry(file.backup, file.target, check);
-          else await renameWithRetry(file.target, file.next, check);
+          await restore();
         } catch {
           // Never delete the remaining originals when a restore itself fails.
           keepBackups = true;
@@ -163,6 +189,9 @@ async function publish(outputs: Destination[]) {
       throw error;
     }
   } finally {
+    for (const handle of handles) {
+      await handle.close().catch(() => { console.warn('Could not close a local video file.'); });
+    }
     if (!keepBackups) {
       for (const stage of stages.values()) {
         await rm(stage, { recursive: true, force: true }).catch(() => {
