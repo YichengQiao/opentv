@@ -262,7 +262,8 @@ function isMetadata(value: unknown) {
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
-    if (statuses.some(status => /^(?:failed|error|[45]\d\d)$/i.test(String(status).trim()))) return false;
+    // A status field can hold the entire HTTP status line, including a localized reason.
+    if (statuses.some(status => /^(?:failed$|error$|(?:http(?:\/[\d.]+)?\s+)?[45]\d\d\b)/i.test(String(status).trim()))) return false;
     return [entry?.message, entry?.detail].every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
   });
 }
@@ -348,10 +349,16 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         return text.startsWith('"') || Number.isFinite(JSON.parse(text));
       }
     }
-    if (generic) {
-      if (/^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
-      // Keep JSON error envelopes on the structured path, even under a prompt filename.
-      if (prompt && !/^(?:"|\{\s*"|\[\s*["{]|-?\d[\d.eE+-]*$)/.test(text)) return isDocumentText(text);
+    if (generic && /^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
+    if (prompt && (generic || plain)) {
+      // Quoted dialogue and weighted prompts can start like JSON. Keep actual
+      // JSON on the metadata path and never fall back for broken error objects.
+      try {
+        return isMetadata(JSON.parse(text));
+      } catch (error) {
+        if (!(error instanceof SyntaxError) || /^(?:\{\s*"|\[\s*\{)/.test(text)) return false;
+        return isDocumentText(text);
+      }
     }
     if (yaml) {
       const doc = parseDocument(text, { logLevel: 'silent' });

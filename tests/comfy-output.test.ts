@@ -378,6 +378,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['resolution', Buffer.from('1e999')],
       ['frame_count', Buffer.from('4e2'), undefined, 200, 'output', 'video/mp4'],
       ['prompt', Buffer.from('HTTP 404 Not Found'), 'application/octet-stream'],
+      ['prompt', Buffer.from('"Error reading file"')],
+      ['prompt', Buffer.from('["Error reading file"]'), 'text/plain'],
+      ['prompt', Buffer.from('"Stay here," she says.'), undefined, 200, 'output', 'video/mp4'],
       ['prompt', Buffer.from('{"code":"404","message":"Clip unavailable"}')],
       ['prompt', Buffer.from('Wide shot'), undefined, 200, 'output', 'video/mp4'],
       ['middle', Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n\n00:01.000 -->')],
@@ -608,6 +611,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['resolution', Buffer.from('416.0')],
       ['frame_count', Buffer.from('4e2'), 'application/octet-stream'],
       ['prompt', Buffer.from('Locked camera overlooking a lake')],
+      ['prompt', Buffer.from('"Stay here," she says, watching the train.')],
+      ['positive_prompt', Buffer.from('["street":"station":0.6] at dusk'), 'application/octet-stream'],
       ['negative_prompt', Buffer.from('blur, camera shake'), 'application/octet-stream'],
       ['captions', Buffer.from('WEBVTT\n\nshot 1\n00:00.000 --> 00:01.000 align:start\nHi\n')],
       ['subtitles', Buffer.from('1\r\n00:00:00,000 --> 00:00:01,000\r\nHi\r\n'), 'application/octet-stream'],
@@ -676,6 +681,9 @@ for (const engine of ['comfyui', 'freevideo']) {
         '{"detail":"Not Found"}', '{"success":false}',
         '{"statusCode":404,"message":"Clip unavailable"}', '{"code":500,"message":"Clip unavailable"}',
         '{"status_code":"403","message":"Clip unavailable"}',
+        '{"status":"404 Not Found","message":"Clip unavailable"}',
+        '{"statusCode":"HTTP 502 Bad Gateway"}', '{"status_code":"HTTP/1.1 401 Unauthorized"}',
+        '{"code":"503 Service Unavailable","message":"Clip unavailable"}',
         ...failures.flatMap(text => [JSON.stringify({ detail: text }), JSON.stringify({ message: text })]),
       ]) {
         respond(Buffer.from(message));
