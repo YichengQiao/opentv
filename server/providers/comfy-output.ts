@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
+import { selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
@@ -197,21 +198,22 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
     || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
-export async function collectComfyOutputs(...args: Parameters<typeof collectComfyOutputBatch>) {
-  return (await collectComfyOutputBatch(...args)).outputs;
-}
+export const collectComfyOutputs = collectComfyOutputBatch.bind(null, {});
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
 export async function collectComfyOutputBatch(
+  { frameOutputs, preferGif }: Pick<ComfyPromptOptions, 'frameOutputs' | 'preferGif'>,
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
   download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
-  confirmThumbnails?: ReadonlySet<string>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
   // Check both node IDs and individual files. A missing saver or a
   // failed second download cannot be treated as a confirmed thumbnail.
+  const sources = new Map<string, string[]>();
+  let attempted = 0;
+  const confirmThumbnails = frameOutputs?.confirmThumbnails;
   const pending = new Set(confirmThumbnails);
   const remaining = new Set(saved.filter(item => item.nodeIds?.some(id => pending.has(id))));
   for (const batch of [saved, previews]) {
@@ -219,6 +221,7 @@ export async function collectComfyOutputBatch(
     const outputs = [];
     let missingOutput: Error | undefined;
     for (const item of batch) {
+      attempted++;
       const { filename } = item;
       const checkImageSlot = image && couldBeImage(item);
       let file;
@@ -227,22 +230,33 @@ export async function collectComfyOutputBatch(
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
+        if (frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id))) {
+          // A lone companion GIF cannot shift a later numbered output when
+          // the other file must be a verified movie. Keep all other slots.
+          if (batch === saved && saved.length === 2 && frameOutputs.requireMovie && /\.gif$/i.test(filename) &&
+              item.nodeIds.every(id => !frameOutputs.primary.has(id))) {
+            downloadError ??= error;
+            continue;
+          }
+          missingOutput ??= error;
+        }
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
         if (checkImageSlot) missingOutput ??= error;
         continue;
       }
       const { buffer, header, sourceUrl } = file;
-      if (remaining.has(item) && localImageMime(buffer)) {
-        for (const id of item.nodeIds ?? []) pending.delete(id);
-        remaining.delete(item);
-      }
       // An empty file can come from a placeholder node, so it is not a failed clip.
       const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
+        if (frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
         continue;
+      }
+      if (remaining.has(item) && localImageMime(buffer)) {
+        for (const id of item.nodeIds ?? []) pending.delete(id);
+        remaining.delete(item);
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image);
@@ -253,10 +267,13 @@ export async function collectComfyOutputBatch(
       if (checkImageSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
       if (failedClip) missingOutput ??= error;
     }
+    const confirmed = !!confirmThumbnails?.size && !pending.size && !remaining.size;
+    const selected = outputs.length && frameOutputs
+      ? selectFrameOutputs(outputs, frameOutputs, sources, !!preferGif, confirmed, attempted) : outputs;
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed output would shift later ones.
       if (missingOutput) throw missingOutput;
-      return { outputs, thumbnailsConfirmed: !!confirmThumbnails?.size && !pending.size && !remaining.size };
+      return selected;
     }
   }
   if (downloadError) throw downloadError;

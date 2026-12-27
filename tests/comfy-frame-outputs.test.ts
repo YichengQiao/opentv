@@ -43,6 +43,36 @@ async function fixture(t: TestContext, engine: string) {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' never shifts a second GIF or movie over a failed saved frame output', async t => {
+    const { graph, run, dir } = await fixture(t, engine);
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    graph({ save: movie('pair'), gif: animation('pair'), extra: animation('pair') });
+    const files = {
+      save: { videos: [{ filename: 'take.mp4' }] },
+      gif: { gifs: [{ filename: 'first.gif' }] },
+      extra: { gifs: [{ filename: 'second.gif' }] },
+    };
+    let failed = 'first.gif';
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: files } });
+      assert.equal(pathname, '/view');
+      const name = searchParams.get('filename');
+      if (name === failed) return new Response(null, { status: 502 });
+      return new Response(new Uint8Array(name === 'take.mp4' ? VALID_MP4_BUFFER : gif));
+    });
+    const target = join(dir, 'take.mp4'), next = join(dir, 'take-2.gif');
+    await writeFile(target, 'previous movie');
+    await writeFile(next, 'previous animation');
+    await assert.rejects(run(), /HTTP 502/);
+    assert.equal(await readFile(target, 'utf8'), 'previous movie');
+    assert.equal(await readFile(next, 'utf8'), 'previous animation');
+    failed = '';
+    assert.deepEqual((await run()).outputs.map(file => file.savedPath), [target, next, join(dir, 'take-3.gif')]);
+  });
+
   test(engine + ' selects only a movie with its own frame inputs and honors a GIF destination', async t => {
     const { graph, check, run, dir, image, lastImage } = await fixture(t, engine);
     const { ffmpeg } = await resolveMediaBinaries();

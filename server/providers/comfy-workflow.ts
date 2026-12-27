@@ -149,6 +149,7 @@ type FrameOutputs = {
   primary: Set<string>;
   checked: Map<string, boolean>;
   requireMovie: boolean;
+  gifSavers: ReadonlySet<string>;
   confirmThumbnails?: Set<string>;
   fallbackGifs?: Set<string>;
 };
@@ -239,7 +240,7 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
   if (primary.size) {
     const requireMovie = kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' ||
       (kind === 'generic' && groups.size > 1);
-    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs };
+    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers: new Set(groups.get('gif')?.keys()) };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
@@ -290,11 +291,11 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
 // The download collector can skip a failed transfer. Match by history node,
 // never by the surviving file's position in the result array.
 export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
-  sources: Map<string, string[]>, preferGif: boolean, thumbnailsConfirmed: boolean) {
+  sources: Map<string, string[]>, preferGif: boolean, thumbnailsConfirmed: boolean, attempted: number) {
   const { checked, primary, requireMovie } = selection;
   // Some adapters return one result under a synthetic history key. Never
   // infer identity from a single survivor of a multi-output download.
-  const single = checked.size === 1 && sources.size === 1 ? [...primary] : undefined;
+  const single = checked.size === 1 && attempted === 1 ? [...primary] : undefined;
   const ids = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? [];
   // A preview alias cannot rescue a stale movie. Another checked saver can.
   const files = outputs.filter(file => {

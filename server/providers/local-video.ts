@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, frameDownloads, selectFrameOutputs, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, frameDownloads, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
@@ -488,16 +488,14 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
-  const sources = new Map<string, string[]>();
   const items = frameDownloads(outputItems, opts);
-  const { outputs, thumbnailsConfirmed } = await collectComfyOutputBatch(items, !!opts.preferImages, opts.signal, async item => {
+  const outputs = await collectComfyOutputBatch(opts, items, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
       filename: item.filename,
       subfolder: item.subfolder || '',
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    if (opts.frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
     const viewRes = await fetch(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
@@ -509,11 +507,9 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
     }
     const header = viewRes.headers.get('content-type');
     return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
-  }, opts.frameOutputs?.confirmThumbnails);
-  const selected = opts.frameOutputs
-    ? selectFrameOutputs(outputs, opts.frameOutputs, sources, !!opts.preferGif, thumbnailsConfirmed) : outputs;
+  });
   await opts.onProgress?.('Local generation complete');
-  return { outputs: selected, predictionId: promptId };
+  return { outputs, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
