@@ -195,7 +195,11 @@ function dependencies(graph: Graph, node: ComfyNode) {
     if (media.length) connected.add({ class_type: name, inputs: Object.fromEntries(media) });
   }
   // Set iteration visits newly discovered nodes once, including in cycles.
-  for (const current of connected) for (const value of Object.values(current.inputs)) follow(value);
+  for (const current of connected) {
+    // GetImageSize supplies only dimensions and batch size. Its source can size an entirely different frame.
+    if (current.class_type === 'GetImageSize') continue;
+    for (const value of Object.values(current.inputs)) follow(value);
+  }
   return connected;
 }
 

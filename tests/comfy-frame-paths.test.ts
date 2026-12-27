@@ -126,6 +126,28 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.equal(fetch.mock.callCount(), 0);
   });
 
+  test(engine + ' does not count a frame used only to set the size of an older image', async t => {
+    isolateLocalWorkflows(t);
+    const image = makeValidPng(255, 0, 0), lastImage = makeValidPng(0, 0, 255);
+    const opts = { notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'shot',
+      mode: 'first-last-frame', image, lastImage };
+    const graph = (source: string) => JSON.stringify({
+      start: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+      end: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+      old: { class_type: 'LoadImage', inputs: { image: 'old.png' } },
+      size: { class_type: 'GetImageSize', inputs: { image: ['end', 0] } },
+      scale: { class_type: 'ImageScale', inputs: { image: [source, 0], width: ['size', 0], height: ['size', 1],
+        upscale_method: 'bilinear', crop: 'disabled' } },
+      pair: { class_type: 'ImageBatch', inputs: { image1: ['start', 0], image2: ['scale', 0] } },
+      save: { class_type: 'SaveWEBM', inputs: { images: ['pair', 0], codec: 'vp9', fps: 2, crf: 20, filename_prefix: 'shot' } },
+    });
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
+    await assert.rejects(prepareComfyVideoWorkflow(graph('old'), 0, undefined, opts), /LAST_FRAME/);
+    await assert.rejects(generateLocalVideo(opts, { OPENTV_LOCAL_H3_WORKFLOW: graph('old') }), /LAST_FRAME/);
+    assert.equal(fetch.mock.callCount(), 0);
+    await prepareComfyVideoWorkflow(graph('end'), 0, undefined, opts);
+  });
+
   test(engine + ' keeps both selected frames in the primary movie alongside a first-frame preview', async t => {
     const env = isolateLocalWorkflows(t);
     const dir = await mkdtemp(join(tmpdir(), 'frame-webm-'));
