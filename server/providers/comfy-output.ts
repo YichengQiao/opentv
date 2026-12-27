@@ -8,7 +8,7 @@ import { withMediaBuffer } from '../media/media-buffer.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
-import { isVideoErrorDocument, readLocalOutputBytes } from './local-video-output.ts';
+import { isGenericDownloadType, isVideoErrorDocument, readLocalOutputBytes } from './local-video-output.ts';
 import { invalidLocalImage } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
@@ -244,11 +244,14 @@ function hasReportedError(value: unknown) {
 
 function isMetadata(value: unknown) {
   if (!value || (typeof value !== 'object' && typeof value !== 'string')) return false;
-  return (Array.isArray(value) ? value : [value]).every(entry => {
-    if (typeof entry === 'string') return isDocumentText(entry.trim());
+  const isList = Array.isArray(value);
+  return (isList ? value : [value]).every(entry => {
+    // A prompt pair can have an empty negative prompt.
+    if (typeof entry === 'string') return (isList && !entry.trim()) || isDocumentText(entry.trim());
+    if (entry?.success === false) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     if (/^(?:failed|error|[45]\d\d)$/i.test(String(entry?.status))) return false;
-    return typeof entry?.message !== 'string' || !isFailureHeading(entry.message.trim());
+    return [entry?.message, entry?.detail].every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
   });
 }
 
@@ -287,7 +290,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   const type = header?.split(';')[0].trim().toLowerCase() ?? '';
   // Generic download headers do not establish that arbitrary text is a sidecar.
   // Require a complete JSON document when the server gives no specific format.
-  const generic = !type || type === 'application/octet-stream' || type === 'application/download';
+  const generic = isGenericDownloadType(type);
   const yaml = /^(?:application|text)\/(?:x-)?ya?ml$/.test(type);
   const lines = /^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type);
   const json = type === 'application/json' || type === 'text/json';
@@ -365,13 +368,18 @@ export async function collectComfyOutputs(
         const { response, sourceUrl } = await download(item);
         const header = response.headers.get('content-type');
         // Keep this evidence even if the range check or body read fails.
-        checkSlot ||= outputLabel(header?.split(';')[0].trim().toLowerCase(), image);
+        const type = header?.split(';')[0].trim().toLowerCase() ?? '';
+        checkSlot ||= outputLabel(type, image);
         if (!response.ok) {
           await response.body?.cancel();
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
         const buffer = await readLocalOutputBytes(response, checkSlot ? undefined : prefix => {
-          checkSlot = !!matchingComfyMime(prefix, null, '', image);
+          // A short read may end before a signature can disprove a stale image/video label.
+          const kind = classifyDroppedFile(filename)?.assetKind;
+          const ambiguous = isGenericDownloadType(type) && kind === (image ? 'video' : 'image');
+          checkSlot = !!matchingComfyMime(prefix, null, '', image)
+            || (ambiguous && !matchingComfyMime(prefix, null, '', !image));
         });
         file = { buffer, header, sourceUrl };
       } catch (error) {

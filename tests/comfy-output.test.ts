@@ -284,15 +284,19 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
 });
 
+function setCompleteResponse(files: Candidate[], status: number) {
+  for (const file of files) {
+    file[3] = status;
+    file[6] = status === 206 ? { range: 'bytes 0-' + (file[1].length - 1) + '/' + file[1].length } : undefined;
+  }
+}
+
 async function checkVideoSidecars(t: TestContext, engine: string, extras: Candidate[]) {
   const last = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
   const opts = await workflow(t, [['first.mp4', VALID_MP4_BUFFER], ...extras, ['last.mp4', last]]);
   const run = () => generateLocalVideo({ ...opts, notes: 'engine=' + engine });
   for (const status of [200, 206]) {
-    for (const file of extras) {
-      file[3] = status;
-      file[6] = status === 206 ? { range: 'bytes 0-' + (file[1].length - 1) + '/' + file[1].length } : undefined;
-    }
+    setCompleteResponse(extras, status);
     assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, last]);
   }
   return { run, last };
@@ -357,6 +361,11 @@ for (const engine of ['comfyui', 'freevideo']) {
     await checkVideoSidecars(t, engine, extras);
     for (const bad of [
       ['take.mp4', json, 'application/json'],
+      ['take.mp4', json, 'application/x-download'],
+      ['middle', json, 'application/force-download', 200, 'output', 'video/mp4'],
+      ['middle', Buffer.from('["","Error reading file"]'), 'application/json'],
+      ['middle', Buffer.from('{"detail":"Not Found"}'), 'application/x-binary'],
+      ['middle', Buffer.from('{"success":false}'), 'application/force-download'],
       ['middle', Buffer.from('render failed'), 'text/plain', 200, 'output', 'video/mp4'],
       ['middle', Buffer.from('Error'), 'text/plain'],
       ['middle', Buffer.from('Error: missing clip'), 'text/plain'],
@@ -500,6 +509,32 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, movie, last]);
   });
 
+  it(engine + ' saves clips in order with JSON metadata between them', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-metadata-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const first = VALID_MP4_BUFFER;
+    const last = Buffer.concat([first, Buffer.from('0000000866726565', 'hex')]);
+    const types = [
+      'application/octet-stream', 'application/x-octet-stream', 'binary/octet-stream', 'application/binary',
+      'application/x-binary', 'application/download', 'application/x-download', 'application/force-download',
+    ];
+    const metadata: Candidate[] = types.map((type, i) =>
+      ['seed-' + i + ['', '.metadata', '.bin'][i % 3], Buffer.from('{"seed":42}'), type]);
+    metadata.push(['prompts', Buffer.from('["day",""]'), 'application/json']);
+    const { baseUrl } = await workflow(t, [['first.mp4', first], ...metadata, ['last.mp4', last]]);
+    const service = new ProviderService(join(dir, 'config.json'));
+    const providerId = 'local-minimax-h3';
+    await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+      baseUrl, notes: 'engine=' + engine });
+    for (const status of [200, 206]) {
+      setCompleteResponse(metadata, status);
+      const saveToPath = join(dir, status + '.mp4');
+      await service.generateVideo({ providerId, model: 'local-h3', prompt: 'rain', saveToPath });
+      assert.deepEqual(await readFile(saveToPath), first);
+      assert.deepEqual(await readFile(join(dir, status + '-2.mp4')), last);
+    }
+  });
+
   it(engine + ' keeps the original takes when an unlabelled download returns an HTTP error', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'comfy-http-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -507,7 +542,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     const clips = paths.map((_, i) => Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, i])]));
     const originals = paths.map((_, i) => Buffer.from('original ' + i));
     const read = () => Promise.all(paths.map(path => readFile(path)));
-    const middle: Candidate = ['middle', clips[1], 'text/plain', 200, 'output'];
+    const middle: Candidate = ['middle', clips[1]];
     const { baseUrl } = await workflow(t, [['first.mp4', clips[0]], middle, ['last.mp4', clips[2]]]);
     const service = new ProviderService(join(dir, 'config.json'));
     const providerId = 'local-minimax-h3';
@@ -517,13 +552,19 @@ for (const engine of ['comfyui', 'freevideo']) {
     for (const status of [200, 206]) {
       const respond = (body: Buffer) => {
         middle[1] = body;
-        middle[3] = status;
-        middle[6] = status === 206 ? { range: 'bytes 0-' + (body.length - 1) + '/' + body.length } : undefined;
+        setCompleteResponse([middle], status);
       };
       await Promise.all(paths.map((path, i) => writeFile(path, originals[i])));
+      middle[2] = 'text/plain';
       for (const message of [
         '404 Not Found - file missing', '403 Forbidden (expired)', 'HTTP 404 Not Found', 'Error reading file', 'Error code: 404',
       ]) {
+        respond(Buffer.from(message));
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
+        assert.deepEqual(await read(), originals);
+      }
+      middle[2] = 'application/json';
+      for (const message of ['{"detail":"Not Found"}', '{"success":false}']) {
         respond(Buffer.from(message));
         await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
         assert.deepEqual(await read(), originals);
@@ -596,19 +637,32 @@ for (const engine of ['comfyui', 'freevideo']) {
         await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
         assert.deepEqual(await read(), previous);
       }
-      middle[1] = incoming[1];
-      const range = 'bytes 0-' + (incoming[1].length - 1) + '/' + incoming[1].length;
+      const size = incoming[1].length;
+      const range = 'bytes 0-' + (size - 1) + '/' + size;
+      middle[2] = 'application/octet-stream';
       for (const status of [200, 206]) {
         await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
-        middle[2] = 'application/octet-stream';
+        middle[1] = incoming[1];
         middle[3] = status;
-        middle[6] = { range: status === 206 ? range : undefined, cutAt: 64 };
-        await assert.rejects(run());
-        assert.deepEqual(await read(), previous);
+        middle[6] = { range: status === 206 ? range : undefined };
+        for (const cutAt of [1, 4, 8, 11, 64]) {
+          middle[6].cutAt = cutAt;
+          await assert.rejects(run());
+          assert.deepEqual(await read(), previous);
+        }
         middle[6].cutAt = undefined;
         await run();
         assert.deepEqual(await read(), incoming);
       }
+      await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+      for (const end of [1, 4, 8, 11]) {
+        middle[1] = incoming[1].subarray(0, end);
+        middle[6] = { range: 'bytes 0-' + (end - 1) + '/' + size };
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), previous);
+      }
+      middle[1] = incoming[1];
+      middle[6] = { range };
       await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
       middle[2] = 'image/png';
       await run();

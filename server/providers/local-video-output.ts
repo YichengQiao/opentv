@@ -108,15 +108,21 @@ export async function readDirectVideoOutputs(
   return outputs;
 }
 
-const binaryVideoTypes = new Set([
+const genericDownloadTypes = new Set([
   'application/octet-stream', 'application/x-octet-stream', 'binary/octet-stream', 'application/binary',
-  'application/x-binary', 'application/mp4', 'application/ogg', 'application/x-matroska',
-  'application/download', 'application/x-download', 'application/force-download',
+  'application/x-binary', 'application/download', 'application/x-download', 'application/force-download',
 ]);
+
+export function isGenericDownloadType(type: string) {
+  return !type || genericDownloadTypes.has(type);
+}
+
+const binaryVideoTypes = new Set(['application/mp4', 'application/ogg', 'application/x-matroska']);
 
 export async function readLocalVideoDownload(response: Response, sourceUrl: string, signal?: AbortSignal) {
   const mimeType = response.headers.get('content-type')?.split(';')[0].trim() || 'video/mp4';
-  if (!/^video\//i.test(mimeType) && !binaryVideoTypes.has(mimeType.toLowerCase())) {
+  const type = mimeType.toLowerCase();
+  if (!type.startsWith('video/') && !isGenericDownloadType(type) && !binaryVideoTypes.has(type)) {
     await response.body?.cancel();
     throw invalidVideoError('Local H3 returned an incompatible video content type.');
   }
