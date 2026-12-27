@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
@@ -7,7 +7,7 @@ import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
-type File = { filename: string; type?: string | null; status?: number };
+type File = { filename: string; type?: string | null; status?: number; clip?: Buffer };
 const source = { filename: 'source.mp4', type: 'input' };
 const trim = { filename: 'trim.mp4', type: 'temp' };
 const crop = { filename: 'crop.mp4', type: 'temp' };
@@ -30,7 +30,12 @@ function history(t: TestContext, files: File[]) {
     const file = files.find(f => f.filename === searchParams.get('filename'));
     assert.ok(file);
     downloads.push(file.filename);
-    const bytes = file.filename.endsWith('.png') ? VALID_PNG_BUFFER : VALID_MP4_BUFFER;
+    const bytes = file.clip ?? (file.filename.endsWith('.png') ? VALID_PNG_BUFFER : VALID_MP4_BUFFER);
+    if (file.status === 206) {
+      return new Response(new Uint8Array(bytes.subarray(0, 32)), {
+        status: 206, headers: { 'Content-Range': 'bytes 0-31/' + bytes.length },
+      });
+    }
     return new Response(new Uint8Array(bytes), { status: file.status ?? 200 });
   });
   return downloads;
@@ -50,6 +55,58 @@ it('saves only the finished ComfyUI clip to the requested path', async t => {
   assert.deepEqual(downloads, ['final.mp4']);
   assert.deepEqual(result.outputs.map(o => o.savedPath), [saved]);
   assert.deepEqual(await readFile(saved), VALID_MP4_BUFFER);
+});
+
+for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' never shifts later clips into a missing video slot', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-batch-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const paths = ['cut.mp4', 'cut-2.mp4', 'cut-3.mp4'].map(name => join(dir, name));
+    // Distinct MP4 free boxes make any change to batch order observable.
+    const clip = (id: number) => Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, id])]);
+    const previous = paths.map((_, i) => clip(i));
+    await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+    const read = () => Promise.all(paths.map(path => readFile(path)));
+    const saved = paths.map((_, i) => ({ filename: i + '.mp4', clip: clip(i + 3), status: 200 }));
+    const previews = paths.map((_, i) => ({ filename: 'preview-' + i + '.mp4', type: 'temp', clip: clip(i + 6), status: 200 }));
+    const downloads = history(t, [...saved, ...previews]);
+    const service = new ProviderService(join(dir, 'config.json'));
+    const id = 'local-minimax-h3';
+    await service.upsertProvider({ id, kind: 'local-video', name: 'Test', enabled: true, baseUrl, notes: 'engine=' + engine });
+    const run = () => service.generateVideo({
+      model: request.model, prompt: request.prompt, providerId: id, requiredProviderId: id, saveToPath: paths[0],
+    });
+    saved[1].status = 206;
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await read(), previous);
+    assert.ok(!downloads.some(name => name.startsWith('preview-')));
+    saved[1].status = 502;
+    await assert.rejects(run(), /HTTP 502/);
+    assert.deepEqual(await read(), previous);
+    for (const file of saved) file.status = 206;
+    previews[1].status = 206;
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await read(), previous);
+    previews[1].status = 200;
+    await run();
+    assert.deepEqual(await read(), previews.map(file => file.clip));
+    for (const file of saved) file.status = 200;
+    await run();
+    assert.deepEqual(await read(), saved.map(file => file.clip));
+  });
+}
+
+for (const filename of ['clip.GIF', 'unlabelled']) {
+  it('preserves the video slot for a failed download of ' + filename, async t => {
+    history(t, [final, { filename, status: 206 }]);
+    await assert.rejects(generateLocalVideo(request), { code: 'LOCAL_OUTPUT_INVALID' });
+  });
+}
+
+it('keeps the video when unrelated sidecar downloads fail', async t => {
+  history(t, [final, ...['cover.png', 'notes.json', 'audio.wav'].map(filename => ({ filename, status: 404 }))]);
+  const result = await generateLocalVideo(request);
+  assert.deepEqual(result.outputs.map(output => output.buffer), [VALID_MP4_BUFFER]);
 });
 
 it('keeps saved videos in order with interleaved previews and missing output types', async t => {

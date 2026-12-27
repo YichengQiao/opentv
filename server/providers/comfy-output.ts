@@ -171,10 +171,13 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
 const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
-function couldBeImage({ filename, format }: ComfyHistoryOutputItem) {
-  const kind = classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
-  if (kind) return kind === 'image';
-  // Keep unlabelled candidates in the batch so a failed download cannot shift later frames.
+function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
+  const mime = typeof format === 'string' ? format : undefined;
+  // ComfyUI also exports animated GIFs as video.
+  if (!image && (/\.gif$/i.test(filename) || /^image\/gif\b/i.test(mime?.trim() ?? ''))) return true;
+  const kind = classifyDroppedFile(filename, mime)?.assetKind;
+  if (kind) return kind === (image ? 'image' : 'video');
+  // Keep unlabelled candidates in the batch so a failed download cannot shift later outputs.
   return !extraSidecars.has(path.extname(filename).toLowerCase());
 }
 
@@ -188,10 +191,10 @@ export async function collectComfyOutputs(
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
   for (const batch of [saved, previews]) {
     const outputs = [];
-    let missingImage: Error | undefined;
+    let missingOutput: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
-      const checkImageSlot = image && couldBeImage(item);
+      const checkSlot = couldBeOutput(item, image);
       let file;
       try {
         file = await download(item);
@@ -200,7 +203,7 @@ export async function collectComfyOutputs(
         if (!(error instanceof Error)) throw error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
-        if (checkImageSlot) missingImage ??= error;
+        if (checkSlot) missingOutput ??= error;
         continue;
       }
       const { buffer, header, sourceUrl } = file;
@@ -215,11 +218,11 @@ export async function collectComfyOutputs(
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
-      if (checkImageSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingImage ??= error;
+      if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
     }
     if (outputs.length) {
-      // The saver numbers files by position. Dropping a failed image would shift later frames.
-      if (missingImage) throw missingImage;
+      // The saver numbers files by position. Never compact a partially downloaded batch.
+      if (missingOutput) throw missingOutput;
       return outputs;
     }
   }
