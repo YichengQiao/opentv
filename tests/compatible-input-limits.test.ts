@@ -147,7 +147,7 @@ async function frameWorkflow(t: TestContext, limit: number | null, engine?: 'com
       description: '', visualPrompt: '', refAssetPath, refNodeId }] });
     await studio.store.updateCanvas(...ids, { consistencyLock: { locked: true, characterIds: ['hero'] } });
   };
-  return { calls, references, image, video, lock, inputAssets, store: studio.store, ids, providerId, run: (stopOnError: boolean) =>
+  return { adapter, calls, references, image, video, lock, inputAssets, store: studio.store, ids, providerId, run: (stopOnError: boolean) =>
     executor.runWorkflow(...ids, { all: true, stopOnError, concurrency: 1 }) };
 }
 
@@ -260,24 +260,39 @@ test('continuing preserves independent and shared images while skipping unused b
   assert.deepEqual(calls.sort(), ['Independent', 'Shared', 'Shared', 'reference-to-video']);
 });
 
+function customVideoSlots(t: TestContext, ...slots: number[]) {
+  isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify(Object.fromEntries(slots.map(i =>
+    [String(i), { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_' + i + '}}' } }])));
+}
+
 for (const engine of ['comfyui', 'freevideo'] as const) {
-  test(`${engine} skips a batch feeding only a single-slot custom video`, async t => {
-    isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
-      '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
+  for (const slots of [[1], [1, 3]]) {
+    test(`${engine} skips a batch that cannot fit custom reference slots ${slots.join(', ')}`, async t => {
+      customVideoSlots(t, ...slots);
+      const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+      await video(await image('Batch', 2), 'reference-to-video');
+      await image('Independent', 1);
+      const { job } = await run(false);
+      assert.deepEqual(calls, ['Independent']);
+      assert.match(job.error ?? '', /one slot per reference image/);
     });
-    const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
-    await video(await image('Batch', 2), 'reference-to-video');
-    await image('Independent', 1);
+  }
+
+  test(`${engine} can fill two custom slots from a single image request`, async t => {
+    customVideoSlots(t, 1, 2);
+    const { adapter, image, video, references, run } = await frameWorkflow(t, 4, engine);
+    const generate = t.mock.method(adapter, 'generateImage', async () => ({
+      outputs: [1, 2].map(i => ({ buffer: makeValidPng(i), mimeType: 'image/png' })), model: 'gpt-image-2',
+    }));
+    await video(await image('Sheet', 1), 'reference-to-video');
     const { job } = await run(false);
-    assert.deepEqual(calls, ['Independent']);
-    assert.match(job.error ?? '', /one slot per reference image/);
+    assert.equal(job.status, 'completed', job.error);
+    assert.equal(generate.mock.callCount(), 1);
+    assert.deepEqual(references.map(paths => paths.length), [2]);
   });
 
   test(`${engine} keeps the shared batch for the custom video that accepts it`, async t => {
-    isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
-      '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
-      '2': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_2}}' } },
-    });
+    customVideoSlots(t, 1, 2);
     const { calls, references, image, video, store, ids, run } = await frameWorkflow(t, 4, engine);
     const shared = await image('Shared', 2);
     const extra = await image('Unused', 1);

@@ -70,11 +70,12 @@ export async function prepareComfyVideoWorkflow(
     const slots = [...names].filter(name => name.startsWith('REF_IMAGE_'));
     const hasGap = slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)));
     if (slots.length !== referenceCount || hasGap) {
-      // Only a known capacity overrun can block upstream image work during preflight.
-      const overLimit = !hasGap && referenceCount > slots.length;
+      // One image request can return multiple files. A planned shortfall can still resolve at dispatch.
+      const blocked = hasGap || referenceCount > slots.length;
+      const limit = !hasGap && slots.length === 1 ? 'video_ref_single_image' : 'video_ref_unsupported';
       throw new NodeValidationError(
         'OPENTV_LOCAL_H3_WORKFLOW needs one slot per reference image, numbered from {{REF_IMAGE_1}} without gaps.',
-        overLimit ? (slots.length === 1 ? 'video_ref_single_image' : 'video_ref_unsupported') : undefined,
+        blocked ? limit : undefined,
       );
     }
   }
