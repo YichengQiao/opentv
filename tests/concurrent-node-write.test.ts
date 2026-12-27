@@ -12,6 +12,7 @@ import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/st
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { formatAgentToolSummary, formatConsumerAgentError } from '../shared/agent-utils.ts';
 import { sanitizeUserErrorMessage } from '../shared/media-limit.ts';
+import type { AgentCanvasReceipt } from '../shared/types.ts';
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createServer } from './fixtures/server.ts';
 
@@ -155,6 +156,69 @@ test('sanitizeUserErrorMessage replaces raw Canvas revision conflict SHA copy wi
   assert.match(lockedEn, /Send a new message/i);
   assert.doesNotMatch(lockedEn, /Updated to the latest canvas/i);
   assert.match(sanitizeUserErrorMessage(lockedRaw, false) ?? '', /Send a new message/i);
+});
+
+async function setupReceiptTurn(t: TestContext) {
+  const { ids, store, revision } = await setupTwoShotCanvas(t);
+  const receipts: AgentCanvasReceipt[] = [];
+  const turn = new TurnGuard({
+    projectId: ids[0], canvasId: ids[1], revision,
+    mode: 'auto', selectedNodeIds: [], initialNodeIds: ['shot-1', 'shot-2'], requiredProviderIds: {},
+  }, 'edit prompts', undefined, receipt => receipts.push(receipt));
+  const update = (nodeId: string, change: { prompt?: string; position?: { x: number; y: number } }) => callOpenTvMcpTool(
+    'opentv_update_node',
+    { projectId: ids[0], canvasId: ids[1], nodeId, expectedRevision: turn.binding.revision, ...change },
+    { projectStore: store, providers: { listModels: async () => [] } as never, executor: {} as never, templateStore: {} as never, turn },
+  );
+  return { ids, store, receipts, update };
+}
+
+for (const timing of ['before readback', 'between calls']) {
+  test(`MCP edit receipts exclude another node dragged ${timing}`, async t => {
+    const { ids, store, receipts, update } = await setupReceiptTurn(t);
+    const position = { x: 420, y: 260 };
+    const drag = () => store.updateNode(...ids, 'shot-2', { position });
+    if (timing === 'before readback') {
+      const mutate = store.mutateCanvas.bind(store);
+      t.mock.method(store, 'mutateCanvas', async (...args: Parameters<typeof mutate>) => {
+        const saved = await mutate(...args);
+        await drag();
+        return saved;
+      }, { times: 1 });
+    }
+
+    assert.notEqual((await update('shot-1', { prompt: 'first' })).isError, true);
+    if (timing === 'between calls') await drag();
+    assert.notEqual((await update('shot-1', { prompt: 'second' })).isError, true);
+    const saved = await store.getCanvas(...ids);
+    assert.deepEqual(saved.nodes.find(n => n.id === 'shot-2')?.position, position);
+    assert.equal(saved.nodes.find(n => n.id === 'shot-2')?.data.prompt, 'shot 2');
+    assert.equal(receipts[1].revision, saved.revision);
+    assert.deepEqual(receipts.map(r => r.changes?.updated), [['shot-1'], ['shot-1']]);
+
+    // A real edit to the dragged node counts, and reverting it leaves only the first edit.
+    assert.notEqual((await update('shot-2', { prompt: 'third' })).isError, true);
+    assert.deepEqual(receipts[2].changes?.updated, ['shot-1', 'shot-2']);
+    assert.notEqual((await update('shot-2', { prompt: 'shot 2' })).isError, true);
+    assert.deepEqual(receipts[3].changes?.updated, ['shot-1']);
+  });
+}
+
+test('a creator resize keeps a prior agent move in the receipt until the creator moves that node', async t => {
+  const { ids, store, receipts, update } = await setupReceiptTurn(t);
+  const position = { x: 510, y: 310 };
+  assert.notEqual((await update('shot-1', { position })).isError, true);
+  // Canvas saves can serialize the dimensions in either order.
+  const canvas = await store.getCanvas(...ids);
+  await store.updateCanvas(...ids, {
+    nodes: canvas.nodes.map(n => n.id === 'shot-1' ? { ...n, height: 360, width: 640 } : n),
+  });
+  assert.notEqual((await update('shot-2', { prompt: 'one' })).isError, true);
+  assert.deepEqual(receipts[1].changes?.updated, ['shot-1', 'shot-2']);
+
+  await store.updateNode(...ids, 'shot-1', { position: { x: 90, y: 60 } });
+  assert.notEqual((await update('shot-2', { prompt: 'two' })).isError, true);
+  assert.deepEqual(receipts[2].changes?.updated, ['shot-2']);
 });
 
 for (const restore of [true, false]) {
