@@ -150,9 +150,9 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
 function undoNewClip(file: Destination, next: string, staged: Stats) {
   const check = guards(file.target, staged);
   return renameWithRetry(file.target, next, {
-    assertLocked: assertActiveLibrary,
+    ...check,
     // Recheck the bytes on every retry. An editor can preserve size and mtime.
-    async beforeRename() {
+    async verifySource() {
       await check.beforeRename();
       const handle = await open(file.target, 'r');
       try {
@@ -160,7 +160,6 @@ function undoNewClip(file: Destination, next: string, staged: Stats) {
       } finally {
         await handle.close();
       }
-      await check.beforeRename();
     },
   });
 }

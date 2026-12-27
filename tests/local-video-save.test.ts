@@ -477,6 +477,39 @@ test('rollback preserves an append between truncation and the final metadata che
   assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
 });
 
+for (const code of ['EBUSY', 'EACCES', 'EPERM']) {
+  test('rollback retries a temporary Windows lock while verifying a new clip: ' + code, async t => {
+    const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'locked clip-')));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+    const open = fs.open;
+    let checks = 0, moves = 0;
+    const locked = () => Object.assign(new Error('sharing violation'), { code });
+    t.mock.property(process, 'platform', 'win32');
+    t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+      if (args[0] === first && ++checks <= 3) throw locked();
+      return open(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    t.mock.method(fs, 'rename', async (from: string, to: string) => {
+      if (to === second) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+      if (from === first && ++moves === 1) throw locked();
+      await rename(from, to);
+    });
+    const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+    const cleanup = t.mock.fn(async () => {});
+    const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+      .then(() => assert.fail('expected the second save to fail'), (error: unknown) => error);
+    assert.ok(error instanceof LocalVideoSaveError);
+    assert.equal(error.code, 'EIO');
+    assert.equal(checks, 5);
+    assert.equal(moves, 2);
+    assert.deepEqual(await readdir(dir), []);
+    assert.equal(cleanup.mock.callCount(), 0);
+  });
+}
+
 test('rollback rechecks a new clip edited without changing its size or mtime during a rename retry', async t => {
   const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local edit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
