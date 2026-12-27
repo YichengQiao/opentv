@@ -528,7 +528,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       new Map([[node.id, { mode, videoInputs: { image, lastImage, referenceImages } }]]), true);
     const generate = () => adapter.generateVideo({ model, mode, providerId: id, prompt: 'shot',
       firstFramePath: image, lastFramePath: lastImage, referenceImagePaths: referenceImages });
-    const graph = (start: unknown, end: string, loader = 'LoadImage', extra = {}) => JSON.stringify({
+    const graph = (start: unknown, end: unknown, loader = 'LoadImage', extra = {}, source = 'PrimitiveString') => JSON.stringify({
       1: { class_type: loader, inputs: { image: start } },
       2: { class_type: loader, inputs: { image: end, ...extra } },
       3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
@@ -538,63 +538,63 @@ for (const engine of ['comfyui', 'freevideo']) {
         frame_name: '{{FIRST_FRAME}}', image_file: '{{FIRST_FRAME}}' } },
       6: { class_type: 'SaveAnimatedWEBP', inputs: { image_path: '{{FIRST_FRAME}}' } },
       7: { class_type: 'VHS_VideoCombine', inputs: { image_name: '{{FIRST_FRAME}}' } },
+      text: { class_type: source, inputs: { value: 'input/{{LAST_FRAME}}' } },
     });
+    const reject = async (spec: string, error = /LAST_FRAME/) => {
+      await writeFile(file, spec);
+      await assert.rejects(check(), error);
+      await assert.rejects(generate(), error);
+    };
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
     await check();
     for (const loader of ['LoadImage', 'VHS_LoadImagePath']) {
       for (const extra of [{}, { filename: '{{LAST_FRAME}}' }, { image_path: '{{LAST_FRAME}}' }]) {
-        await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png', loader, extra));
-        await assert.rejects(generate(), /LAST_FRAME/);
-        await assert.rejects(check(), /LAST_FRAME/);
+        await reject(graph('{{FIRST_FRAME}}', 'old.png', loader, extra));
       }
     }
     for (const invalid of ['old.png', '../{{FIRST_FRAME}}', './/../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}',
       ['{{FIRST_FRAME}}'], 'old/{{FIRST_FRAME}}', './old/{{FIRST_FRAME}} [input]']) {
-      await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
-      await assert.rejects(check(), /FIRST_FRAME/);
-      await assert.rejects(generate(), /FIRST_FRAME/);
+      await reject(graph(invalid, '{{LAST_FRAME}}'), /FIRST_FRAME/);
     }
-    await writeFile(file, graph('{{FIRST_FRAME}}', '{{REF_IMAGE_2}}'));
-    await assert.rejects(check(), /LAST_FRAME/);
-    await assert.rejects(generate(), /LAST_FRAME/);
+    for (const end of ['{{REF_IMAGE_2}}', ['text', 0]]) await reject(graph('{{FIRST_FRAME}}', end));
+    for (const link of [['text', 1], ['missing', 0], ['text', 0, 1]]) await reject(graph('{{FIRST_FRAME}}', link, 'VHS_LoadImagePath'));
+    await reject(graph('{{FIRST_FRAME}}', ['text', 0], 'VHS_LoadImagePath', {}, 'CustomText'));
     const folder = dir + '/input folder/';
     for (const invalid of [folder + '../{{FIRST_FRAME}}', folder + 'old-{{FIRST_FRAME}}', 'text ' + folder + '{{FIRST_FRAME}}',
       'https://host/{{FIRST_FRAME}}', 'input/../{{FIRST_FRAME}}', '.\\input\\..\\{{FIRST_FRAME}}', 'input/old-{{FIRST_FRAME}}',
       'input/{{FIRST_FRAME}}.png', ' "input/../{{FIRST_FRAME}}" ', '"input/{{FIRST_FRAME}}.png"']) {
-      await writeFile(file, graph(invalid, '{{LAST_FRAME}}', 'VHS_LoadImagePath'));
-      await assert.rejects(check(), /FIRST_FRAME/);
-      await assert.rejects(generate(), /FIRST_FRAME/);
+      await reject(graph(invalid, '{{LAST_FRAME}}', 'VHS_LoadImagePath'), /FIRST_FRAME/);
     }
     assert.deepEqual(requests, []);
-    const checkPaths = async (loader: string, prefix: string, suffix: string, numbered = false) => {
-      const end = numbered ? '{{REF_IMAGE_1}}' : prefix + '{{LAST_FRAME}}' + suffix;
-      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, end, loader));
+    const submit = async (spec: string) => {
+      await writeFile(file, spec);
       await check();
       await generate();
       assert.deepEqual(uploads.splice(0), [first, last]);
-      const paths = prompts.shift() as Record<string, { inputs: { image: string } }>;
+      return prompts.shift() as Record<string, { inputs: Record<string, unknown> }>;
+    };
+    for (const source of ['PrimitiveString', 'PrimitiveStringMultiline']) {
+      const paths = await submit(graph('input/{{FIRST_FRAME}}', ['text', 0], 'VHS_LoadImagePath', {}, source));
+      assert.deepEqual(paths['2'].inputs.image, ['text', 0]);
+      assert.equal(paths.text.inputs.value, 'input/inputs/ref (1).png');
+    }
+    const checkPaths = async (loader: string, prefix: string, suffix: string, numbered = false) => {
+      const end = numbered ? '{{REF_IMAGE_1}}' : prefix + '{{LAST_FRAME}}' + suffix;
+      const paths = await submit(graph(prefix + '{{FIRST_FRAME}}' + suffix, end, loader));
       assert.equal(paths['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png' + suffix);
       assert.equal(paths['2'].inputs.image, numbered ? 'inputs/ref (1).png' : prefix + 'inputs/ref (1).png' + suffix);
     };
     for (const [prefix, suffix] of [[folder, ''], ['input/', ''], ['./input/', ''], ['.\\input\\', ''],
-      ['ComfyUI/input folder/', ''], ['"input/', '"'], [' "' + folder, '" '], ['input/', ' \t']]) {
-      await checkPaths('VHS_LoadImagePath', prefix, suffix);
-    }
+      ['ComfyUI/input folder/', ''], ['"input/', '"'], [' "' + folder, '" '], ['input/', ' \t']]) await checkPaths('VHS_LoadImagePath', prefix, suffix);
     for (const suffix of ['', ' [input]']) await checkPaths('LoadImage', folder, suffix);
     for (const [prefix, suffix] of [
       ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],
       ['.//', ' [input]'], ['.\\\\.//', ''], ['.//.\\/', ' [input]'],
     ]) await checkPaths('LoadImage', prefix, suffix, true);
     for (const [start, end] of [['file_path', 'filename'], ['image_paths', 'imagePath']]) {
-      await writeFile(file, JSON.stringify({
-        1: { class_type: 'CustomLoader', inputs: { [start]: '{{FIRST_FRAME}}', [end]: '{{LAST_FRAME}}' } },
-      }));
-      await check();
-      await generate();
-      assert.deepEqual(uploads.splice(0), [first, last]);
-      assert.deepEqual(prompts.shift(), {
-        1: { class_type: 'CustomLoader', inputs: { [start]: 'inputs/start "{{LAST_FRAME}}".png', [end]: 'inputs/ref (1).png' } },
-      });
+      const custom = (a: string, b: string) => ({ 1: { class_type: 'CustomLoader', inputs: { [start]: a, [end]: b } } });
+      const paths = await submit(JSON.stringify(custom('{{FIRST_FRAME}}', '{{LAST_FRAME}}')));
+      assert.deepEqual(paths, custom('inputs/start "{{LAST_FRAME}}".png', 'inputs/ref (1).png'));
     }
   });
 

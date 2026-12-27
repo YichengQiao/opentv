@@ -66,15 +66,35 @@ function frameSlot(value: string, node: string) {
   return filename;
 }
 
+const stringNodes = new Set(['PrimitiveString', 'PrimitiveStringMultiline']);
+
+function frameLiteral(graph: Graph, value: unknown) {
+  if (!Array.isArray(value)) return isRecord(value) ? value.__value__ : value;
+  // A bare array is a link. Only the standard string nodes return their
+  // value unchanged on output zero. Don't evaluate arbitrary graph nodes.
+  const seen = new Set<string>();
+  while (Array.isArray(value)) {
+    const [id, output] = value;
+    if (value.length !== 2 || typeof id !== 'string' || output !== 0 || seen.has(id)) return;
+    const source = graph[id];
+    if (!source || !stringNodes.has(source.class_type)) return;
+    seen.add(id);
+    value = source.inputs.value;
+  }
+  const literal = isRecord(value) ? value.__value__ : value;
+  return typeof literal === 'string' ? literal : undefined;
+}
+
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
   for (const { class_type, inputs } of Object.values(graph)) {
+    // A string only counts at its destination, under that loader's path rules.
+    if (stringNodes.has(class_type)) continue;
     // These output nodes consume links, never uploaded filenames.
     if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
-      // ComfyUI interprets bare arrays as links. A literal list needs __value__.
-      if (Array.isArray(value) || !isFrameField(key, class_type)) continue;
-      const literal = isRecord(value) ? value.__value__ : value;
+      if (!isFrameField(key, class_type)) continue;
+      const literal = frameLiteral(graph, value);
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
