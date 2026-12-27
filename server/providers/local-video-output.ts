@@ -171,7 +171,7 @@ async function readOutputBody(response: Response, onIncomplete?: (prefix: Buffer
       size += value.byteLength;
     }
   } catch (error) {
-    if (size) onIncomplete(Buffer.concat(chunks, Math.min(size, 128)));
+    onIncomplete(Buffer.concat(chunks, Math.min(size, 128)));
     throw error;
   } finally {
     reader.releaseLock();

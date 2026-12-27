@@ -243,11 +243,11 @@ function hasReportedError(value: unknown) {
 }
 
 function isMetadata(value: unknown) {
-  if (!value || (typeof value !== 'object' && typeof value !== 'string')) return false;
-  const isList = Array.isArray(value);
-  return (isList ? value : [value]).every(entry => {
-    // A prompt pair can have an empty negative prompt.
-    if (typeof entry === 'string') return (isList && !entry.trim()) || isDocumentText(entry.trim());
+  // A node can export a seed or an empty negative prompt on its own.
+  if (typeof value === 'number') return Number.isFinite(value) && !isFailureHeading(String(value));
+  if (value == null || (typeof value !== 'object' && typeof value !== 'string')) return false;
+  return (Array.isArray(value) ? value : [value]).every(entry => {
+    if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim());
     if (entry?.success === false) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     if (/^(?:failed|error|[45]\d\d)$/i.test(String(entry?.status))) return false;
@@ -262,6 +262,7 @@ function isFailureHeading(text: string) {
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
+  if (/^(?:file not found|permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
     // Keep prompt text such as "Error 404 on a neon sign" intact.
@@ -372,12 +373,15 @@ export async function collectComfyOutputs(
         checkSlot ||= outputLabel(type, image);
         if (!response.ok) {
           await response.body?.cancel();
+          // An expired archive has no body to inspect. A video label still takes precedence.
+          if (!image && (response.status === 404 || response.status === 410) && /\.(?:zip|tar|tgz|gz)$/i.test(filename)
+              && !declaresVideo(item) && !outputLabel(type, false)) continue;
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
         const buffer = await readLocalOutputBytes(response, checkSlot ? undefined : prefix => {
           // A short read may end before a signature can disprove a stale image/video label.
           const kind = classifyDroppedFile(filename)?.assetKind;
-          const ambiguous = isGenericDownloadType(type) && kind === (image ? 'video' : 'image');
+          const ambiguous = kind === (image ? 'video' : 'image') || outputLabel(type, !image);
           checkSlot = !!matchingComfyMime(prefix, null, '', image)
             || (ambiguous && !matchingComfyMime(prefix, null, '', !image));
         });
