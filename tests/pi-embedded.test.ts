@@ -4,14 +4,15 @@ import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as httpServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { agentProviderModelId } from '../shared/agent-model-id.ts';
 import type { AppEvent } from '../shared/types.ts';
 
 test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, async (t) => {
-  const home = await mkdtemp(path.join(tmpdir(), 'opentv-pi-'));
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-pi-'));
+  t.mock.method(os, 'homedir', () => home);
   const env = { ...process.env };
   const amr = path.join(home, '.amr');
   Object.assign(process.env, {
