@@ -134,19 +134,23 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   // Keep the existing preference, but check the other graphs before reporting a missing node.
   // Only plan against this catalog. Never retry a submitted job.
   let firstError: LocalVideoError | undefined;
+  let unconfirmed: ReturnType<typeof planGenerator>['plan'] | undefined;
   const nodes = complete ? catalog as ComfyObjectInfo : undefined;
   for (const freeVideoNode of generators) {
     try {
-      const { output, checkpoint } = planGenerator(nodes, freeVideoNode, model, images);
-      // Don't replace an explicit model failure with a guess about another node's checkpoint.
-      if (!checkpoint && firstError?.code === 'local_video_engine_not_ready') continue;
-      const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
-      return { freeVideoNode, output, checkpoint: checkpoint ?? fallback };
+      const { plan, choices } = planGenerator(nodes, freeVideoNode, model, images);
+      if (!model || choices?.includes(plan.checkpoint)) return plan;
+      // Never switch to an unlisted dropdown value or guess a missing checkpoint.
+      if (firstError && (choices || firstError.code === 'local_video_engine_not_ready')) continue;
+      // Preserve the original alias as a last resort on older servers.
+      if (!choices && !unconfirmed) return plan;
+      unconfirmed ??= plan;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
       firstError ??= error;
     }
   }
+  if (unconfirmed) return unconfirmed;
   throw firstError;
 }
 
@@ -166,8 +170,10 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');
   }
-  const options = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
-  return { output, checkpoint: options && resolveVideoModel(options, model, true) };
+  const choices = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
+  const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
+  const checkpoint = (choices && resolveVideoModel(choices, model, true)) ?? fallback;
+  return { plan: { freeVideoNode, output, checkpoint }, choices };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {

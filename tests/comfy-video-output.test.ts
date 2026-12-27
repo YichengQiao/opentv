@@ -79,22 +79,62 @@ test('uses the standard H3 pair when only its loader offers the requested checkp
   assert.deepEqual(graph[3].inputs.images, ['2', 0]);
 });
 
-test('an unknown alternative checkpoint cannot override a missing model before upload', async t => {
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' prefers a listed checkpoint to an unlisted default', async t => {
+    const id = 'MiniMax-H3-FL2VA/model.safetensors';
+    const graph = await submit(t, {
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: [['custom']] } } },
+      MiniMaxH3Generate: { output: ['AUDIO', 'VIDEO'], input: { required: { model: ['COMBO', { options: [id] }] } } },
+      SaveVideo,
+    }, engine);
+    assert.equal(graph[1].class_type, 'MiniMaxH3Generate');
+    assert.equal(graph[1].inputs.model, id);
+    assert.deepEqual(graph[2].inputs.video, ['1', 1]);
+  });
+}
+
+test('ambiguous generator choices do not hide a matching standard loader', async t => {
+  const choices = ['MiniMax-H3-FL2VA-4bit', 'MiniMax-H3-FL2VA-8bit'];
+  const graph = await submit(t, {
+    FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: [choices] } } },
+    MiniMaxH3Loader: { input: { required: { model_name: [['MiniMax-H3-FL2VA']] } } },
+    MiniMaxH3Sampler: { output: ['VIDEO'] }, SaveVideo,
+  });
+  assert.equal(graph[1].inputs.model_name, 'MiniMax-H3-FL2VA');
+  assert.deepEqual(graph[3].inputs.video, ['2', 0]);
+});
+
+test('preserves the original alias fallback when no generator confirms the model', async t => {
+  const graph = await submit(t, {
+    FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: [['custom']] } } },
+    MiniMaxH3Generate: { output: ['VIDEO'], input: { required: { model: [['MiniMax-H3-Ref2VA']] } } },
+    SaveVideo,
+  });
+  assert.equal(graph[1].class_type, 'FreeVideoGenerate');
+  assert.equal(graph[1].inputs.model, 'local/minimax-h3-fl2va');
+});
+
+test('an unlisted alternative checkpoint cannot override a missing model or converter before upload', async t => {
   const info = {
     FreeVideoGenerate: { output: ['IMAGE'], input: { required: { model: [['MiniMax-H3-Ref2VA']] } } },
     MiniMaxH3Generate: { output: ['VIDEO'], input: { required: { model: [['custom']] } } },
-    CreateVideo, SaveVideo, LoadImage: {},
+    SaveVideo, LoadImage: {},
   };
+  let catalog: object = { ...info, CreateVideo };
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     calls.push(new URL(url).pathname);
-    return Response.json(info);
+    return Response.json(catalog);
   });
-  await assert.rejects(generateLocalVideo({
+  const run = () => generateLocalVideo({
     notes: 'engine=comfyui', model: 'local/minimax-h3-fl2va', prompt: 'test', image: VALID_PNG_BUFFER,
     beforeDispatch: async () => { calls.push('dispatch'); },
-  }, {}), /FL2VA/);
+  }, {});
+  await assert.rejects(run(), /FL2VA/);
   assert.deepEqual(calls, ['/object_info']);
+  catalog = info;
+  await assert.rejects(run(), /CreateVideo/);
+  assert.deepEqual(calls, ['/object_info', '/object_info']);
 });
 
 test('keeps the original warning when no other generator has a usable output', async t => {
