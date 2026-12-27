@@ -204,6 +204,59 @@ test('a same-size edit during the first backup read stops rollback even with unc
   assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
 });
 
+for (const failure of ['an edit to a restored chunk', 'a second backup read failure']) {
+  test('keeps the original backup after ' + failure, async t => {
+    const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'late rollback-')));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+    const original = Buffer.alloc(1024 * 1024 + 17, 1);
+    await writeFile(first, original);
+    const open = fs.open;
+    let triggered = false;
+    t.mock.method(fs, 'open', async (...args: Parameters<typeof open>) => {
+      const handle = await open(...args);
+      if (String(args[0]).endsWith('.old') && failure === 'a second backup read failure') {
+        const read = handle.read.bind(handle);
+        t.mock.method(handle, 'read', async (data: Buffer, offset: number, length: number, position: number) => {
+          if (position) {
+            triggered = true;
+            throw Object.assign(new Error('backup read failed'), { code: 'EIO' });
+          }
+          return read(data, offset, length, position);
+        });
+      } else if (args[0] === first && failure === 'an edit to a restored chunk') {
+        const write = handle.write.bind(handle);
+        t.mock.method(handle, 'write', async (data: Buffer, offset: number, length: number, position: number) => {
+          const result = await write(data, offset, length, position);
+          if (position >= 1024 * 1024) {
+            triggered = true;
+            await write(Buffer.from([2]), 0, 1, 0);
+          }
+          return result;
+        });
+      }
+      return handle;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    t.mock.method(fs, 'rename', async (from: string, to: string) => {
+      if (to === second) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+      await rename(from, to);
+    });
+    const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+    const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first)
+      .then(() => assert.fail('expected a failed save'), (error: unknown) => error);
+    assert.ok(triggered && error instanceof LocalVideoSaveError);
+    const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+    assert.ok(stage);
+    assert.deepEqual(await readFile(join(dir, stage, '0.old')), original);
+    const destination = await readFile(first);
+    if (failure === 'an edit to a restored chunk') assert.equal(destination[0], 2);
+    else assert.deepEqual(destination, original.subarray(0, 1024 * 1024));
+    assert.match(error.message, /incomplete.*\.opentv-video-.*backups/i);
+  });
+}
+
 test('a close error rolls back the batch and defers cleanup until retry', async t => {
   const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'close failure-')));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -165,6 +165,12 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
         await guards(file.target, current).beforeRename();
         assertActiveLibrary();
         await handle.truncate(previous.size);
+        // An earlier chunk may have changed while a later one was being restored.
+        // Keep the backup unless the complete destination still matches it.
+        const restored = await handle.stat();
+        if (restored.size !== previous.size) throw new Error('The restored video changed size.');
+        await readBackup(source, 0, previous.size, (bytes, position) => checkBytes(handle, bytes, position));
+        await guards(file.target, restored).beforeRename();
       });
     } finally {
       await source.close();
@@ -272,7 +278,7 @@ async function publish(outputs: Destination[]) {
           keepBackups = true;
         }
       }
-      if (keepBackups) throw new RollbackError('Video rollback failed. Check .opentv-video- folders in the output or system temporary directory for backups.', { cause: error });
+      if (keepBackups) throw new RollbackError('Video rollback failed. The destination may be incomplete. Check .opentv-video- folders in the output or system temporary directory for backups.', { cause: error });
       throw error;
     }
   } finally {
