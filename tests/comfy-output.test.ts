@@ -326,6 +326,13 @@ for (const engine of ['comfyui', 'freevideo']) {
     const extras: Candidate[] = [
       ['metadata', json, 'application/json; charset=utf-8', 200, 'output'],
       ['workflow.metadata', json, 'application/json', 200, 'output'],
+      ['binary', json, 'application/octet-stream', 200, 'output'],
+      ['download', json, 'application/download', 200, 'output'],
+      ['untyped', json, undefined, 200, 'output'],
+      ['caption', Buffer.from('"Error 404 on a neon sign"'), 'application/json', 200, 'output'],
+      ['anchored', Buffer.from('camera: &camera\n  fps: 24\nfirst: *camera'), 'application/yaml', 200, 'output'],
+      ['title', Buffer.from('Error 404 - neon sign'), 'text/plain', 200, 'output'],
+      ['scene-title', Buffer.from('Error loading screen in a retro game'), 'text/plain', 200, 'output'],
       ['settings', Buffer.from('<?xml version="1.0"?><job><seed>42</seed></job>'), 'application/xml', 200, 'output'],
       ['prompt', Buffer.from('Locked camera overlooking a boat on a lake'), 'text/plain', 200, 'output'],
       ['dither', Buffer.from('Error diffusion dithering'), 'text/plain', 200, 'output'],
@@ -355,6 +362,22 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['middle', Buffer.from('Error: missing clip'), 'text/plain'],
       ['middle', Buffer.from('Error 404 Not Found'), 'text/plain'],
       ['middle', Buffer.from('Error loading video'), 'text/plain'],
+      ['middle', Buffer.from('Error 404 - file missing'), 'text/plain'],
+      ['middle', Buffer.from('Error reading file'), 'text/plain'],
+      ['middle', Buffer.from('Error code: 404'), 'text/plain'],
+      ['middle', Buffer.from('"Error reading file"'), 'application/json'],
+      ['middle', Buffer.from('{"error":"missing clip"}'), 'application/octet-stream'],
+      ['middle', Buffer.from('{"status":"failed"}'), 'application/download'],
+      ['middle', Buffer.from('{"status":404,"message":"Not Found"}'), 'application/octet-stream'],
+      ['middle', Buffer.from('{"message":"Error reading file"}'), 'application/download'],
+      ['middle', Buffer.from('["Error code: 404"]'), 'application/json'],
+      ['middle', Buffer.from('{"errors":["file missing"]}')],
+      ['middle', Buffer.from('{"seed":'), 'application/download'],
+      ['middle', Buffer.from('just text'), 'application/octet-stream'],
+      ['middle', Buffer.from('shot: *absent'), 'application/yaml'],
+      ['middle', Buffer.from('detail: &why missing\nerror: *why'), 'application/yaml'],
+      ['middle', json, 'application/octet-stream', 200, 'output', 'video/mp4'],
+      ['middle', json, undefined, 206, 'output', undefined, { range: 'bytes 0-10/18' }],
       ['middle', Buffer.from('Error 404'), 'text/plain', 206, 'output', undefined, { range: 'bytes 0-8/9' }],
       ['middle', Buffer.from('Forbidden'), 'text/plain'],
       ['middle', Buffer.from('403 Forbidden: no access'), 'text/plain'],
@@ -498,7 +521,9 @@ for (const engine of ['comfyui', 'freevideo']) {
         middle[6] = status === 206 ? { range: 'bytes 0-' + (body.length - 1) + '/' + body.length } : undefined;
       };
       await Promise.all(paths.map((path, i) => writeFile(path, originals[i])));
-      for (const message of ['404 Not Found - file missing', '403 Forbidden (expired)', 'HTTP 404 Not Found']) {
+      for (const message of [
+        '404 Not Found - file missing', '403 Forbidden (expired)', 'HTTP 404 Not Found', 'Error reading file', 'Error code: 404',
+      ]) {
         respond(Buffer.from(message));
         await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
         assert.deepEqual(await read(), originals);

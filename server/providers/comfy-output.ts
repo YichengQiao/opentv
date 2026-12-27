@@ -243,10 +243,13 @@ function hasReportedError(value: unknown) {
 }
 
 function isMetadata(value: unknown) {
-  if (!value || typeof value !== 'object') return false;
-  return (Array.isArray(value) ? value : [value]).every(entry =>
-    !hasReportedError(entry?.error) && !hasReportedError(entry?.errors)
-    && entry?.status !== 'failed' && entry?.status !== 'error');
+  if (!value || (typeof value !== 'object' && typeof value !== 'string')) return false;
+  return (Array.isArray(value) ? value : [value]).every(entry => {
+    if (typeof entry === 'string') return isDocumentText(entry.trim());
+    if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
+    if (/^(?:failed|error|[45]\d\d)$/i.test(String(entry?.status))) return false;
+    return typeof entry?.message !== 'string' || !isFailureHeading(entry.message.trim());
+  });
 }
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
@@ -260,34 +263,48 @@ function isFailureHeading(text: string) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
     // Keep prompt text such as "Error 404 on a neon sign" intact.
     const label = reason.split(/\(|\s[-\u2013\u2014]\s/, 1)[0].trim();
-    if (!reason || reason.startsWith('- ') || httpErrors.has(label)) return true;
+    if (!reason || httpErrors.has(label)) return true;
+    if (/^- (?:missing|not found|file missing|access denied|failed|error)\b/.test(reason)) return true;
   }
-  if (/^error(?:$|[.!]|\s+-\s)/.test(heading)) return true;
-  if (message !== heading && /^(?:occurred|while|loading|processing|rendering|generating|downloading|saving|fetching)\b/.test(reason)) return true;
+  if (/^error(?:$|[.!]|\s+-\s|\s+code(?:\s+\d+)?$)/.test(heading)) return true;
+  if (message !== heading) {
+    if (/^(?:occurred|while)\b/.test(reason)) return true;
+    const action = /^(?:reading|writing|opening|loading|processing|rendering|generating|downloading|saving|fetching)\s+/.exec(reason);
+    if (action && /^(?:the )?(?:file|video|image|clip|frame|request|output|data|response)\b/.test(reason.slice(action[0].length))) {
+      return true;
+    }
+  }
   return /^(?:(?:render|generation|request) failed|not found|access denied|(?:server|internal|http) error)\b/.test(reason);
+}
+
+function isDocumentText(text: string) {
+  return !!text && !/^(?:<!doctype|<html\b|<error\b|http\/[\d.]+\s+[45]\d\d\b)/i.test(text) && !isFailureHeading(text);
 }
 
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
-  const type = header?.split(';')[0].trim().toLowerCase();
-  if (!type || type === 'text/html') return false;
+  const type = header?.split(';')[0].trim().toLowerCase() ?? '';
+  // Generic download headers do not establish that arbitrary text is a sidecar.
+  // Require a complete JSON document when the server gives no specific format.
+  const generic = !type || type === 'application/octet-stream' || type === 'application/download';
   const yaml = /^(?:application|text)\/(?:x-)?ya?ml$/.test(type);
   const lines = /^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type);
   const json = type === 'application/json' || type === 'text/json';
-  if (!yaml && !lines && !json && !type.startsWith('text/') && type !== 'application/xml' && type !== 'application/x-subrip') return false;
-  if (declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
+  if (!generic && !yaml && !lines && !json && !type.startsWith('text/') && type !== 'application/xml' && type !== 'application/x-subrip') return false;
+  if (type === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
     if (!text) return false;
     if (yaml) {
       const doc = parseDocument(text, { logLevel: 'silent' });
       if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
-      return isMetadata(doc.toJS({ maxAliasCount: 0 }));
+      // Allow ordinary anchors under the parser's bounded alias limit.
+      return isMetadata(doc.toJS());
     }
     if (lines) return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
-    if (json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
+    if (generic || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
     if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
     if (type === 'application/x-subrip' || type === 'text/srt' || type === 'text/x-srt') {
       return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);
@@ -298,8 +315,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
       return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
     }
-    if (/^(?:<!doctype|<html\b|<error\b|http\/[\d.]+\s+[45]\d\d\b)/i.test(text)) return false;
-    return !isFailureHeading(text);
+    return isDocumentText(text);
   } catch (error) {
     // Invalid UTF-8 or structured data cannot establish that the candidate is a document.
     if (error instanceof TypeError || error instanceof SyntaxError || error instanceof ReferenceError) return false;
