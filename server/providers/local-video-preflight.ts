@@ -122,6 +122,22 @@ function modelOptions(node: unknown, key: string) {
 const imageSlots = ['first_frame', 'last_frame', 'reference_image'] as const;
 type ImageInputs = Record<typeof imageSlots[number], boolean>;
 
+// A widget default in the UI does not supply a required input in an API prompt.
+// The built-in sampler and single-node generator use different frame keys.
+const commonInputs = [...imageSlots, 'model', 'prompt', 'width', 'height', 'fps', 'seed'];
+const samplerInputs = new Set([...commonInputs, 'frames']);
+const generatorInputs = new Set([...commonInputs, 'num_frames']);
+
+function checkRequiredInputs(catalog: ComfyObjectInfo, generator: string) {
+  const sampler = generator === 'MiniMaxH3Sampler';
+  const supported = sampler ? samplerInputs : generatorInputs;
+  const required = Object.keys(catalog[generator].input?.required ?? {});
+  if (required.some(key => !supported.has(key))) throw new LocalVideoError('invalid_request', undefined, generator);
+  if (sampler && Object.keys(catalog.MiniMaxH3Loader.input?.required ?? {}).some(key => key !== 'model_name')) {
+    throw new LocalVideoError('invalid_request', undefined, 'MiniMaxH3Loader');
+  }
+}
+
 function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: ImageInputs) {
   const field = (name: string) => input?.required?.[name] ?? input?.optional?.[name];
   // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
@@ -184,6 +200,7 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
     if (images && Object.values(images).some(Boolean)) required.push('LoadImage');
     const missing = required.filter(key => !catalog[key]);
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
+    if (images) checkRequiredInputs(catalog, generator);
   }
   const inputsKnown = !images || checkImageInputs(catalog?.[generator]?.input, images);
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');

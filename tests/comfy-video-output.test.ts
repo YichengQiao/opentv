@@ -62,7 +62,7 @@ for (const listed of [true, false]) {
       LoadImage: {}, SaveVideo,
       FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model, prompt: ['STRING'] } } },
       MiniMaxH3Loader: { input: { required: { model_name: model } } },
-      MiniMaxH3Sampler: { output: ['VIDEO'], input: { optional: { first_frame: ['IMAGE'], last_frame: ['IMAGE'] } } },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { frames: ['INT'] }, optional: { first_frame: ['IMAGE'], last_frame: ['IMAGE'] } } },
     }, 'comfyui', '', [VALID_PNG_BUFFER, Buffer.from(VALID_PNG_BUFFER)]);
     assert.equal(graph[4].class_type, 'MiniMaxH3Sampler');
     assert.deepEqual(graph[4].inputs.first_frame, ['1', 0]);
@@ -96,6 +96,52 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(graph[3].inputs.last_frame, ['2', 0]);
   });
 }
+
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' skips a generator whose required steps widget is missing from the graph', async t => {
+    const model = [['MiniMax-H3-FL2VA']];
+    const required = { model, first_frame: ['IMAGE'], num_frames: ['INT'] };
+    const steps = ['INT', { default: 20 }];
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { ...required, steps } } },
+      FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { required, optional: { steps } } },
+    }, engine, '', [VALID_PNG_BUFFER]);
+    assert.equal(graph[2].class_type, 'FreeVideoMiniMaxH3');
+    assert.deepEqual(graph[2].inputs.first_frame, ['1', 0]);
+    assert.equal(graph[2].inputs.num_frames, 48);
+  });
+}
+
+for (const node of ['MiniMaxH3Loader', 'MiniMaxH3Sampler']) {
+  test(node + ' with an extra required input cannot win on checkpoint alone', async t => {
+    const loader = { model_name: [['MiniMax-H3-FL2VA']], ...(node === 'MiniMaxH3Loader' && { precision: ['STRING'] }) };
+    const sampler = { frames: ['INT'], ...(node === 'MiniMaxH3Sampler' && { steps: ['INT'] }) };
+    const graph = await submit(t, {
+      SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] } } },
+      MiniMaxH3Loader: { input: { required: loader } },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: sampler } },
+    });
+    assert.equal(graph[1].class_type, 'FreeVideoGenerate');
+  });
+}
+
+test('a missing required conditioning input stops the shot before dispatch or upload', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { first_frame: ['IMAGE'], conditioning: ['CONDITIONING'] } } },
+    });
+  });
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=comfyui', model: 'local/minimax-h3-fl2va', prompt: 'test', image: VALID_PNG_BUFFER,
+    beforeDispatch: async () => { calls.push('dispatch'); },
+  }, {}), { code: 'local_video_invalid_request' });
+  assert.deepEqual(calls, ['/object_info']);
+});
 
 test('a text-only shot skips a generator that requires a frame', async t => {
   const node = { output: ['VIDEO'], input: { required: { first_frame: ['IMAGE'] } } };
