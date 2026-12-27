@@ -47,13 +47,15 @@ function isFrameField(key: string, node: string) {
 
 function frameSlot(value: string) {
   const path = value.replace(/ \[input\]$/, '');
-  // The engine may run on another OS. win32 recognizes both drive paths and
-  // slash-rooted paths. Inspect the final component without resolving '..'.
-  if (win32.isAbsolute(path)) {
-    const parts = path.split(/[\\/]/);
-    return parts.includes('..') ? '' : parts.at(-1)!;
-  }
-  return path.replace(/^(?:\.[\\/]+)+/, '');
+  // Compare only the filename. Resolving the path on the Studio host would
+  // lose parent segments and use the wrong working directory for remote engines.
+  const parts = path.split(/[\\/]/);
+  const filename = parts.pop()!;
+  if (parts.includes('..')) return '';
+  // Keep relative folders with interior spaces, but reject URLs and prose
+  // prepended to a rooted path. The engine can use either slash direction.
+  if (!win32.isAbsolute(path) && parts.some(dir => dir !== dir.trim() || dir.includes(':'))) return '';
+  return filename;
 }
 
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
