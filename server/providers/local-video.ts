@@ -7,7 +7,7 @@ import { localFailure, localFileFailure, localResponseError } from './local-diag
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
-import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
+import { readDirectVideoOutputs, readLocalOutputBytes, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
 import { randomUUID } from 'node:crypto';
@@ -509,7 +509,7 @@ async function runComfyPromptAndDownload(opts: {
       throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
     }
     const header = viewRes.headers.get('content-type');
-    return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
+    return { buffer: await readLocalOutputBytes(viewRes), header, sourceUrl };
   });
   await opts.onProgress?.('Local generation complete');
   return { outputs, predictionId: promptId };

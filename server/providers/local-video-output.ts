@@ -119,14 +119,19 @@ export async function readLocalVideoDownload(response: Response, sourceUrl: stri
     await response.body?.cancel();
     throw invalidVideoError('Local H3 returned an incompatible video content type.');
   }
+  const buffer = await readLocalOutputBytes(response);
+  await validateVideo(buffer, signal);
+  return { buffer, mimeType, sourceUrl };
+}
+
+export async function readLocalOutputBytes(response: Response) {
   const buffer = Buffer.from(await response.arrayBuffer());
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
   if (response.status === 206) {
     const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
     if (!range || Number(range[1]) !== buffer.length - 1 || Number(range[2]) !== buffer.length) {
-      throw invalidVideoError('Local H3 returned an incomplete video download.');
+      throw invalidVideoError('Local H3 returned an incomplete media download.');
     }
   }
-  await validateVideo(buffer, signal);
-  return { buffer, mimeType, sourceUrl };
+  return buffer;
 }
