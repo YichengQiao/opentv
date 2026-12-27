@@ -257,7 +257,11 @@ function isMetadata(value: unknown) {
   if (typeof value === 'number') return Number.isFinite(value) && !isFailureHeading(String(value));
   return (Array.isArray(value) ? value : [value]).every(entry => {
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim());
-    if (entry?.success === false) return false;
+    if (entry?.success === false || entry?.ok === false) return false;
+    // FastAPI uses a list of field diagnostics instead of a single error string.
+    if (Array.isArray(entry?.detail) && entry.detail.some((issue: unknown) =>
+      issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
+      'msg' in issue && typeof issue.msg === 'string')) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
@@ -274,13 +278,14 @@ function isFailureHeading(text: string, statusField = false) {
   // same response consistently in plain text, messages and status fields.
   text = text.split(/[\r\n]/, 1)[0].trim().replace(/^["']+|["'.!?]+$/g, '').trim();
   if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
-  if (statusField && /^(?:failed$|[45]\d\d\b)/i.test(text)) return true;
+  if (statusField && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   const heading = text.split(':', 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
+  if (/^(?:page not found|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:file not found|permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
@@ -349,7 +354,11 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       // These common settings are not JSON. Match both the name and value.
       if (/^(?:(?:image|video|frame)[ _-]?)?resolution$/.test(name) && /^\d+\s*[xX\u00d7]\s*\d+$/.test(text)) return true;
       if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
-      if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.-]*$/i.test(text)) return isDocumentText(text);
+      if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
+      if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name) && /^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
+      if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.+-]*(?: +[\w.+-]+)*$/i.test(text)) {
+        return isDocumentText(text);
+      }
     }
     // A finite JSON number can be written as 500, 500.0 or 5e2. Only a named
     // setting distinguishes these values from an ambiguous HTTP status.
@@ -369,9 +378,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         return isMetadata(JSON.parse(text));
       } catch (error) {
         if (!(error instanceof SyntaxError)) return false;
-        // A weighted alternative can start with [{storm|rain}:...].
-        const alternative = /^\[\s*\{[^"|\r\n]*\|[^"\r\n]*\}/.test(text);
-        if (!alternative && /^(?:\{\s*"|\[\s*\{)/.test(text)) return false;
+        if (/^(?:\{\s*"|\[\s*\{)/.test(text)) {
+          // Ignore pipes inside dialogue. A quoted key followed by a colon
+          // still denotes a broken JSON object, even inside a weighted prompt.
+          const syntax = text.replace(/"(?:[^"\\\r\n]|\\.)*"/g, '""');
+          if (/\{\s*""\s*:/.test(syntax) || !/^(?:\[\s*)?\{[^|\r\n]*\|[^\r\n]*\}/.test(syntax)) return false;
+        }
         return isDocumentText(text);
       }
     }
@@ -458,7 +470,7 @@ export async function collectComfyOutputs(
           const signature = comfyOutputMime(prefix, null, '');
           checkSlot = !signature || outputLabel(signature, image);
         });
-        file = { buffer, header, sourceUrl };
+        file = { buffer, header, type, sourceUrl };
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
@@ -467,8 +479,8 @@ export async function collectComfyOutputs(
         if (checkSlot) missingOutput ??= error;
         continue;
       }
-      const { buffer, header, sourceUrl } = file;
-      const videoLabel = !image && (declaresVideo(item) || outputLabel(header?.split(';')[0].trim().toLowerCase(), false));
+      const { buffer, header, type, sourceUrl } = file;
+      const videoLabel = !image && (declaresVideo(item) || outputLabel(type, false));
       const failedClip = videoLabel && isText(buffer);
       const mimeType = failedClip ? undefined : matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
@@ -476,7 +488,10 @@ export async function collectComfyOutputs(
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
-        if ((audioHint || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
+        // MP4 and WebM signatures identify a container, not its tracks.
+        const ambiguous = isGenericDownloadType(type) &&
+          (mimeType === 'video/mp4' || mimeType === 'video/webm' || mimeType === 'video/quicktime');
+        if ((audioHint || ambiguous || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
             buffer.toString('latin1', 0, 4) !== 'OggS' && await isAudioOnlySidecar(buffer, signal)) continue;
       }
       if (mimeType) {
