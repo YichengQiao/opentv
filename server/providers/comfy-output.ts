@@ -168,17 +168,22 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
 }
 
-const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
+const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy']);
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
-  const mime = typeof format === 'string' ? format : undefined;
-  // ComfyUI also exports animated GIFs as video.
-  if (!image && (/\.gif$/i.test(filename) || /^image\/gif\b/i.test(mime?.trim() ?? ''))) return true;
+  const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
+  const ext = path.extname(filename).toLowerCase();
+  if (!image) {
+    // ComfyUI also exports animated GIFs as video. An Ogg can hold either
+    // audio or video, so keep its slot unless history identifies it as audio.
+    if (ext === '.ogg') return !mime?.startsWith('audio/');
+    if (ext === '.gif' || mime === 'image/gif' || mime?.startsWith('video/')) return true;
+  }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
   // Keep unlabelled candidates in the batch so a failed download cannot shift later outputs.
-  return !extraSidecars.has(path.extname(filename).toLowerCase());
+  return !extraSidecars.has(ext);
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.

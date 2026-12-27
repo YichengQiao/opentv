@@ -7,7 +7,7 @@ import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { ProviderService } from '../server/providers/store.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
-type File = { filename: string; type?: string | null; status?: number; clip?: Buffer };
+type File = { filename: string; type?: string | null; format?: string; status?: number; clip?: Buffer };
 const source = { filename: 'source.mp4', type: 'input' };
 const trim = { filename: 'trim.mp4', type: 'temp' };
 const crop = { filename: 'crop.mp4', type: 'temp' };
@@ -20,12 +20,12 @@ function history(t: TestContext, files: File[]) {
   env.env = { ...env.env, OPENTV_LOCAL_H3_WORKFLOW: '' };
   const downloads: string[] = [];
   // Native LoadVideo, VideoTrim, VideoCrop and SaveVideo all use the images key.
-  const outputs = Object.fromEntries(files.map(({ filename, type }, i) => [i, { images: [{ filename, type }] }]));
+  const outputs = () => Object.fromEntries(files.map(({ filename, type, format }, i) => [i, { images: [{ filename, type, format }] }]));
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname === '/object_info') return Response.json({ FreeVideoGenerate: {}, SaveVideo: {} });
     if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
-    if (pathname === '/history/job') return Response.json({ job: { status: { completed: true }, outputs } });
+    if (pathname === '/history/job') return Response.json({ job: { status: { completed: true }, outputs: outputs() } });
     assert.equal(pathname, '/view');
     const file = files.find(f => f.filename === searchParams.get('filename'));
     assert.ok(file);
@@ -33,7 +33,10 @@ function history(t: TestContext, files: File[]) {
     const bytes = file.clip ?? (file.filename.endsWith('.png') ? VALID_PNG_BUFFER : VALID_MP4_BUFFER);
     if (file.status === 206) {
       return new Response(new Uint8Array(bytes.subarray(0, 32)), {
-        status: 206, headers: { 'Content-Range': 'bytes 0-31/' + bytes.length },
+        status: 206, headers: {
+          'Content-Range': 'bytes 0-31/' + bytes.length,
+          'Content-Type': file.filename.endsWith('.ogg') ? 'video/ogg' : 'application/octet-stream',
+        },
       });
     }
     return new Response(new Uint8Array(bytes), { status: file.status ?? 200 });
@@ -77,8 +80,12 @@ for (const engine of ['comfyui', 'freevideo']) {
       model: request.model, prompt: request.prompt, providerId: id, requiredProviderId: id, saveToPath: paths[0],
     });
     saved[1].status = 206;
-    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
-    assert.deepEqual(await read(), previous);
+    for (const [filename, format] of [['1.mp4', undefined], ['1.ogg', undefined], ['1.ogg', 'video/ogg']] as const) {
+      Object.assign(saved[1], { filename, format });
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await read(), previous);
+    }
+    Object.assign(saved[1], { filename: '1.mp4', format: undefined });
     assert.ok(!downloads.some(name => name.startsWith('preview-')));
     saved[1].status = 502;
     await assert.rejects(run(), /HTTP 502/);
@@ -103,11 +110,15 @@ for (const filename of ['clip.GIF', 'unlabelled']) {
   });
 }
 
-it('keeps the video when unrelated sidecar downloads fail', async t => {
-  history(t, [final, ...['cover.png', 'notes.json', 'audio.wav'].map(filename => ({ filename, status: 404 }))]);
-  const result = await generateLocalVideo(request);
-  assert.deepEqual(result.outputs.map(output => output.buffer), [VALID_MP4_BUFFER]);
-});
+for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' keeps both videos when unrelated sidecar downloads fail', async t => {
+    history(t, [final, { filename: 'sound.ogg', format: 'audio/ogg', status: 404 },
+      ...['cover.png', 'notes.json', 'audio.wav', 'dialogue.ass', 'data.NPZ'].map(filename => ({ filename, status: 404 })),
+      { filename: 'second.mp4' }]);
+    const result = await generateLocalVideo({ ...request, notes: 'engine=' + engine });
+    assert.deepEqual(result.outputs.map(output => new URL(output.sourceUrl!).searchParams.get('filename')), ['final.mp4', 'second.mp4']);
+  });
+}
 
 it('keeps saved videos in order with interleaved previews and missing output types', async t => {
   const downloads = history(t, [{ filename: 'a.mp4' }, trim, { filename: 'b.mp4', type: null }, crop]);
