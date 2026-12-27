@@ -34,19 +34,27 @@ async function readGraph(spec: string, setting: string, numbers?: Record<string,
 
 const placeholder = /\{\{([A-Z0-9_]+)\}\}/g;
 
+function isFrameField(key: string, node: string) {
+  // Custom nodes use both source_image and firstFrameImage, sometimes numbered.
+  const field = key.toLowerCase().replace(/[_ -]/g, '').replace(/\d+$/, '');
+  // Save nodes can use the same filename fields for their output.
+  if (/^(?:file(?:name|path)s?|paths?)$/.test(field)) return !/save|export|output|writer|preview|combine/i.test(node);
+  if (/^(?:start|end|refs?|references?)$/.test(field)) return true;
+  const input = field.replace(/^(?:start|end|first|last|input|reference|ref|source|target|init)/, '');
+  return /^(?:frames?|(?:frame)?images?)(?:paths?|list|files?|names?)?$/.test(input);
+}
+
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
-  for (const { inputs } of Object.values(graph)) {
+  for (const { class_type, inputs } of Object.values(graph)) {
     for (const [key, value] of Object.entries(inputs)) {
-      // LoadImage and custom nodes can take a filename, a list or a wrapped literal.
-      const field = key.replace(/_?\d+$/, '').toLowerCase();
-      if (!/^(?:start|end|path|refs?|references?)$/.test(field) &&
-          !/^(?:(?:start|end|first|last|input|ref|reference)_?)?(?:images?|frames?)(?:_path|_list)?$/.test(field)) continue;
+      // ComfyUI interprets bare arrays as links. A literal list needs __value__.
+      if (Array.isArray(value) || !isFrameField(key, class_type)) continue;
       const literal = isRecord(value) ? value.__value__ : value;
       const items = Array.isArray(literal) ? literal : [literal];
-      // A [nodeId, outputIndex] link does not consume an upload.
       if (items.every(item => typeof item === 'string')) {
-        for (const item of items) slots.add(item.replace(/ \[input\]$/, ''));
+        // Normalize for comparison only. Binding preserves the loader's path and annotation.
+        for (const item of items) slots.add(item.replace(/^(?:\.\/)+/, '').replace(/ \[input\]$/, ''));
       }
     }
   }

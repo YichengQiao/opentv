@@ -529,31 +529,69 @@ for (const engine of ['comfyui', 'freevideo']) {
       new Map([[node.id, { mode, videoInputs: { image, lastImage, referenceImages } }]]), true);
     const generate = () => adapter.generateVideo({ model, mode, providerId: id, prompt: 'shot',
       firstFramePath: image, lastFramePath: lastImage, referenceImagePaths: referenceImages });
-    const graph = (start: string, end: string) => JSON.stringify({
+    const graph = (start: unknown, end: string) => JSON.stringify({
       1: { class_type: 'LoadImage', inputs: { image: start } },
       2: { class_type: 'LoadImage', inputs: { image: end } },
       3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
         description: '{{FIRST_FRAME}}', image: ['{{LAST_FRAME}}', 0] } },
+      4: { class_type: 'SaveVideo', inputs: { filename: '{{FIRST_FRAME}}' } },
     });
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
     await check();
     await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
     await assert.rejects(generate(), /LAST_FRAME/);
     await assert.rejects(check(), /LAST_FRAME/);
-    await writeFile(file, graph('old.png', '{{LAST_FRAME}}'));
-    await assert.rejects(check(), /FIRST_FRAME/);
-    await assert.rejects(generate(), /FIRST_FRAME/);
+    for (const invalid of ['old.png', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
+      await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
+      await assert.rejects(check(), /FIRST_FRAME/);
+      await assert.rejects(generate(), /FIRST_FRAME/);
+    }
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{REF_IMAGE_2}}'));
     await assert.rejects(check(), /LAST_FRAME/);
     await assert.rejects(generate(), /LAST_FRAME/);
     assert.deepEqual(requests, []);
-    await writeFile(file, graph('{{FIRST_FRAME}} [input]', '{{REF_IMAGE_1}}'));
-    await check();
-    await generate();
-    assert.deepEqual(uploads, [first, last]);
-    const submitted = prompts[0] as Record<string, { inputs: { image: string } }>;
-    assert.equal(submitted['1'].inputs.image, 'inputs/start "{{LAST_FRAME}}".png [input]');
-    assert.equal(submitted['2'].inputs.image, 'inputs/ref (1).png');
+    for (const suffix of ['', ' [input]']) {
+      await writeFile(file, graph('./{{FIRST_FRAME}}' + suffix, '{{REF_IMAGE_1}}'));
+      await check();
+      await generate();
+      assert.deepEqual(uploads.splice(0), [first, last]);
+      const submitted = prompts.shift() as Record<string, { inputs: { image: string } }>;
+      assert.equal(submitted['1'].inputs.image, './inputs/start "{{LAST_FRAME}}".png' + suffix);
+      assert.equal(submitted['2'].inputs.image, 'inputs/ref (1).png');
+    }
+    for (const [start, end] of [['file_path', 'filename'], ['image_paths', 'imagePath']]) {
+      await writeFile(file, JSON.stringify({
+        1: { class_type: 'CustomLoader', inputs: { [start]: '{{FIRST_FRAME}}', [end]: '{{LAST_FRAME}}' } },
+      }));
+      await check();
+      await generate();
+      assert.deepEqual(uploads.splice(0), [first, last]);
+      assert.deepEqual(prompts.shift(), {
+        1: { class_type: 'CustomLoader', inputs: { [start]: 'inputs/start "{{LAST_FRAME}}".png', [end]: 'inputs/ref (1).png' } },
+      });
+    }
+  });
+
+  test(engine + ' binds compound frame inputs on custom loaders', async t => {
+    const { requests, prompts, uploads } = backend(t, true, true);
+    const first = makeValidPng(), last = makeValidPng(0, 0, 255);
+    const opts = { ...videoOptions, notes: 'engine=' + engine, mode: 'first-last-frame', image: first, lastImage: last };
+    const run = (start: string, end: string) => generateLocalVideo(opts, { OPENTV_LOCAL_H3_WORKFLOW: JSON.stringify({
+      1: { class_type: 'CustomLoader', inputs: { [start]: '{{FIRST_FRAME}}', [end]: '{{LAST_FRAME}}' } },
+    }) });
+    await assert.rejects(run('image_label', 'image'), /FIRST_FRAME/);
+    await assert.rejects(run('image', 'output_image_name'), /LAST_FRAME/);
+    assert.deepEqual(requests, []);
+    for (const [start, end] of [
+      ['first_frame_image', 'last_frame_image'], ['source_image', 'image_file'],
+      ['image_name', 'init_image'], ['frame_image', 'endImage2'],
+    ]) {
+      await run(start, end);
+      assert.deepEqual(uploads.splice(0), [first, last]);
+      assert.deepEqual(prompts.shift(), {
+        1: { class_type: 'CustomLoader', inputs: { [start]: 'first_frame.png', [end]: 'last_frame.png' } },
+      });
+    }
   });
 
   test(engine + ' checks a single frame before dispatch and accepts wrapped image lists', async t => {
