@@ -1,6 +1,7 @@
 import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -256,8 +257,11 @@ function hasReportedError(value: unknown) {
 // has none, except for the zero next to each Latin character in UTF-16.
 function isText(buffer: Buffer) {
   const prefix = buffer.toString('latin1', 0, 512);
-  return /^(?:\xff\xfe|\xfe\xff)/.test(prefix) || /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(prefix)
-    || /^(?:[\t\n\r -~\xa0-\xff]\0)+$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+$/.test(prefix);
+  // Terminal colours do not make a diagnostic binary. Only strip them for
+  // the printable check, keeping the original bytes for UTF-16 detection.
+  const plain = prefix.includes('\x1b') ? stripVTControlCharacters(prefix) : prefix;
+  return /^(?:\xff\xfe|\xfe\xff)/.test(prefix) || /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(plain)
+    || /^(?:[\t\n\r -~\xa0-\xff]\0)+(?:\0\0)?$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+(?:\0\0)?$/.test(prefix);
 }
 
 function isMetadata(value: unknown) {
@@ -285,7 +289,7 @@ function isMetadata(value: unknown) {
 function isFailureHeading(text: string, statusField = false) {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
-  text = text.split(/[\r\n]/, 1)[0].trim().replace(/^["']+|["'.!?]+$/g, '').trim();
+  text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
@@ -301,7 +305,7 @@ function isFailureHeading(text: string, statusField = false) {
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
   if (/^(?:missing url|url (?:not found|is missing)|failed to load video)$/.test(reason)) return true;
-  if (/^(?:page not found|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
+  if (/^(?:page not found|video not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:file not found|permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
@@ -358,7 +362,12 @@ function isXmlMetadata(text: string) {
     const next = xml.indexOf('<', start);
     if (next < 0 || (!stack.length && next !== 0)) return false;
     const value = xml.slice(start, next).trim();
-    if (/^(?:message|detail)$/i.test(stack.at(-1) ?? '') && isFailureHeading(value)) return false;
+    const field = stack.at(-1)?.split(':').pop() ?? '';
+    if (/^(?:message|detail)$/i.test(field) && isFailureHeading(value)) return false;
+    // A provider can return just a status code with HTTP 200. Keep numbers
+    // from payload fields such as width and seed out of the status check.
+    if (/^(?:status|status_?code|code)$/i.test(field) && isFailureHeading(value, true)) return false;
+    if (/^(?:success|ok)$/i.test(field) && /^false$/i.test(value)) return false;
     tag.lastIndex = next;
     const match = tag.exec(xml);
     if (!match) return false;
@@ -412,7 +421,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (generic && !json) {
       // These common settings are not JSON. Match both the name and value.
       if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name) &&
-          /^(?:\d+\s*[xX\u00d7]\s*\d+|\d{3,4}[pi])$/i.test(text)) return true;
+          /^(?:\d+\s*[xX\u00d7]\s*\d+|\d{3,4}[pi]|\d{1,2}k)$/i.test(text)) return true;
       if (/^video[ _-]?codec$/.test(name) && /^[a-z][\w.-]*$/i.test(text)) return !isFailureHeading(text, true);
       if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
@@ -420,8 +429,13 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         if (/^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
         if (/^\d+:[0-5]\d:[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
       }
-      if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name) &&
-          /^[\p{L}\p{N}_. ()+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(text)) return isDocumentText(text);
+      if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name)) {
+        // Checkpoint pickers may append a short hash to the displayed path.
+        const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
+        if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
+          return isDocumentText(text);
+        }
+      }
       if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.+-]*(?: +[\w.+-]+)*$/i.test(text)) {
         return isDocumentText(text);
       }
@@ -516,9 +530,11 @@ export async function collectComfyOutputs(
         checkSlot ||= outputLabel(type, image);
         if (!response.ok) {
           await response.body?.cancel();
-          // An expired archive has no body to inspect. A video label still takes precedence.
-          if (!image && (response.status === 404 || response.status === 410) && /\.(?:zip|tar|tgz|gz)$/i.test(filename)
-              && !declaresVideo(item) && !outputLabel(type, false)) continue;
+          // A named sidecar may expire independently. A video label on
+          // either history or the response still takes precedence.
+          if (!image && (response.status === 404 || response.status === 410) &&
+              /\.(?:zip|tar|tgz|gz|ya?ml|xml|jsonl|ndjson)$/i.test(filename) &&
+              !declaresVideo(item) && !outputLabel(type, false)) continue;
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
         const buffer = await readLocalOutputBytes(response, checkSlot ? undefined : prefix => {

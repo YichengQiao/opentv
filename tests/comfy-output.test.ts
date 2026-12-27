@@ -380,6 +380,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['anchored', Buffer.from('camera: &camera\n  fps: 24\nfirst: *camera'), 'application/yaml', 200, 'output'],
       ['title', Buffer.from('Error 404 - neon sign'), 'text/plain', 200, 'output'],
       ['scene-title', Buffer.from('Error loading screen in a retro game'), 'text/plain', 200, 'output'],
+      ['job', Buffer.from('<job><status>200</status><code>0</code><width>500</width></job>'), undefined, 200, 'output', 'text/xml'],
       ['settings', Buffer.from('<?xml version="1.0"?><job><seed>42</seed></job>'), 'application/xml', 200, 'output'],
       ['prompt', Buffer.from('Locked camera overlooking a boat on a lake'), 'text/plain', 200, 'output'],
       ['dither', Buffer.from('Error diffusion dithering'), 'text/plain', 200, 'output'],
@@ -410,6 +411,11 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
     await checkVideoSidecars(t, engine, extras);
     for (const bad of [
+      ['middle', Buffer.from('<job><status>500</status></job>'), 'application/octet-stream', 200, 'output', 'application/xml'],
+      ['middle', Buffer.from('<job><code>404</code></job>'), undefined, 200, 'output', 'text/xml'],
+      ['middle', Buffer.from('<job><statusCode>503</statusCode></job>'), 'text/xml'],
+      ['middle', Buffer.from('<job><success>false</success></job>'), 'text/xml'],
+      ['middle', Buffer.from('<job><status_code>failed</status_code></job>'), 'application/xml'],
       ['middle', Buffer.from('<job><message>Failed to load video</message></job>'), undefined, 200, 'output', 'text/xml'],
       ['middle', Buffer.from('seed: ['), undefined, 200, 'output', 'text/yaml'],
       ['middle', Buffer.from('<job><fps></job>'), 'application/octet-stream', 200, 'output', 'application/xml'],
@@ -417,6 +423,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['middle', Buffer.from('{"step":1}\n{"message":"Failed to load video"}'), undefined, 200, 'output', 'application/ndjson'],
       ['middle', Buffer.from('message: Failed to load video'), undefined, 200, 'output', 'application/yaml'],
       ['video_codec', Buffer.from('h264'), undefined, 200, 'output', 'video/mp4'],
+      ['model', Buffer.from('Error reading file rain.safetensors'), 'application/octet-stream'],
+      ['checkpoint', Buffer.from('{"detail":"Video not found"}')],
+      ['resolution', Buffer.from('4K'), 'video/mp4'],
       ['video_codec', Buffer.from('failed'), 'application/octet-stream'],
       ['size', Buffer.from('1280x720'), 'video/mp4'],
       ['take.mp4', json, 'application/json'],
@@ -710,6 +719,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['clip_name', Buffer.from('clip_l.safetensors'), 'application/octet-stream'],
       ['lora_name', Buffer.from('style.safetensors'), 'application/x-download'],
       ['resolution', Buffer.from('1080p')],
+      ['resolution', Buffer.from('4K'), 'application/octet-stream'],
+      ['model', Buffer.from('[v2] rain.safetensors')],
+      ['ckpt_name', Buffer.from('sdxl.safetensors [31aa22bc4d]'), 'application/x-download'],
+      ['checkpoint', Buffer.from('C:\\Models\\rain.safetensors')],
       ['size', Buffer.from('1280x720'), 'application/octet-stream'],
       ['video_codec', Buffer.from('h264'), 'application/x-download'],
       ['prompt', Buffer.from('{"Stay here"|"Come back"}')],
@@ -736,20 +749,25 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
-  it(engine + ' skips expired archives unless the server identifies a video', async t => {
-    const zip: Candidate = ['notes.zip', Buffer.alloc(0), undefined, 404];
-    const tar: Candidate = ['notes.tar.gz', Buffer.alloc(0), 'application/gzip', 404];
-    const files: Candidate[] = [['first.mp4', mp4], zip, tar, ['last.mp4', VALID_MP4_BUFFER]];
-    const run = async () => generateLocalVideo({ ...await workflow(t, files), notes: 'engine=' + engine });
-    assert.deepEqual((await run()).outputs.map(o => o.buffer), [mp4, VALID_MP4_BUFFER]);
-    tar[3] = 410;
-    assert.deepEqual((await run()).outputs.map(o => o.buffer), [mp4, VALID_MP4_BUFFER]);
-    tar[3] = 404;
-    zip[2] = 'video/mp4';
-    await assert.rejects(run(), /HTTP 404/);
-    zip[2] = undefined;
-    tar[5] = 'video/mp4';
-    await assert.rejects(run(), /HTTP 404/);
+  it(engine + ' skips expired sidecars unless the server identifies a video', async t => {
+    const empty = Buffer.alloc(0);
+    const run = async (...extras: Candidate[]) => {
+      const opts = await workflow(t, [['first.mp4', mp4], ...extras, ['last.mp4', VALID_MP4_BUFFER]]);
+      return generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    };
+    for (const status of [404, 410]) {
+      const result = await run(['notes.zip', empty, undefined, status], ['notes.tar.gz', empty, 'application/gzip', status],
+        ['notes.yaml', empty, undefined, status, 'output', 'application/yaml'],
+        ['notes.yml', empty, undefined, status, 'output', 'text/yaml'],
+        ['notes.xml', empty, undefined, status, 'output', 'application/xml'],
+        ['notes.jsonl', empty, undefined, status, 'output', 'application/x-ndjson']);
+      assert.deepEqual(result.outputs.map(o => o.buffer), [mp4, VALID_MP4_BUFFER]);
+    }
+    await assert.rejects(run(['notes.zip', empty, 'video/mp4', 404]), /HTTP 404/);
+    await assert.rejects(run(['notes.tar.gz', empty, 'application/gzip', 404, 'output', 'video/mp4']), /HTTP 404/);
+    await assert.rejects(run(['notes.yml', empty, 'video/mp4', 410, 'output', 'text/yaml']), /HTTP 410/);
+    await assert.rejects(run(['notes.xml', empty, undefined, 404, 'output', 'video/mp4']), /HTTP 404/);
+    await assert.rejects(run(['notes.yaml', empty, undefined, 500, 'output', 'application/yaml']), /HTTP 500/);
   });
 
   it(engine + ' keeps the original takes when an unlabelled download returns an HTTP error', async t => {
@@ -777,6 +795,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       const failures = ['File not found', 'Permission denied', 'Failed to fetch',
         'Traceback (most recent call last):\n  File "worker.py"\nValueError: missing clip',
         'upstream connect error or disconnect/reset before headers. reset reason: connection failure',
+        'Video not found', 'No healthy upstream', '\x1b[31mError reading file\x1b[0m',
         'The requested URL was not found on this server.', 'Missing URL', 'Failed to load video',
         'The requested URL was not found on the server. Check the address and try again.',
         '404 page not found', '503 Service Temporarily Unavailable', 'No such file or directory',
@@ -1041,6 +1060,9 @@ for (const engine of ['comfyui', 'freevideo']) {
         for (const slot of [0, 1]) {
           for (const [body, mime] of [
             [Buffer.from('<html>private-detail</html>'), 'text/html'],
+            [Buffer.from('\x1b[31mError reading file\x1b[0m'), 'video/mp4'],
+            [Buffer.from('Bad gateway\0', 'utf16le'), 'video/mp4'],
+            [Buffer.from('Bad gateway\0', 'utf16le').swap16(), 'text/plain'],
             ...['text/plain', 'video/mp4', 'application/octet-stream', undefined].map(mime => [Buffer.from('Bad gateway'), mime] as const),
             [Buffer.from('Passerelle défaillante', 'utf16le'), 'text/plain; charset=utf-16le'],
             [Buffer.from('\ufeffBad gateway', 'utf16le'), 'video/mp4'],
