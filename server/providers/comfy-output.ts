@@ -224,6 +224,15 @@ function isArchiveSidecar(buffer: Buffer, header: string | null, filename: strin
 // an audio stream and still contain a video track.
 const audioFormats = remakeFormats.audio + ',asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
 async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
+  // Avoid a temporary file and a process for silent MP4s. A handler box
+  // carries its track type after the flags and component type. Any possible
+  // sound track still needs FFprobe to distinguish video from cover art.
+  if (buffer.toString('latin1', 4, 8) === 'ftyp') {
+    if (buffer.readUInt32BE(0) === buffer.length) return false; // File type box alone has no tracks.
+    const handler = buffer.indexOf('hdlr');
+    if (handler >= 0 && buffer.toString('latin1', handler + 12, handler + 16) === 'vide' &&
+        !buffer.includes('soun')) return false;
+  }
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) return false;
   const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, audioFormats));
@@ -277,6 +286,9 @@ function isFailureHeading(text: string, statusField = false) {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
   text = text.split(/[\r\n]/, 1)[0].trim().replace(/^["']+|["'.!?]+$/g, '').trim();
+  // Python and Node prefix the same file error differently. Inspect the
+  // diagnostic before splitting on the colon that introduces the path.
+  if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
   if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
   if (statusField && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
@@ -355,7 +367,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       if (/^(?:(?:image|video|frame)[ _-]?)?resolution$/.test(name) && /^\d+\s*[xX\u00d7]\s*\d+$/.test(text)) return true;
       if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
-      if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name) && /^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
+      if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
+        if (/^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
+        if (/^\d+:[0-5]\d:[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
+      }
+      if (/^(?:model|checkpoint|ckpt|vae)(?:[ _-]?name)?$/.test(name) &&
+          /^[\p{L}\p{N}_. ()+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(text)) return isDocumentText(text);
       if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.+-]*(?: +[\w.+-]+)*$/i.test(text)) {
         return isDocumentText(text);
       }
@@ -488,9 +505,8 @@ export async function collectComfyOutputs(
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
-        // MP4 and WebM signatures identify a container, not its tracks.
-        const ambiguous = isGenericDownloadType(type) &&
-          (mimeType === 'video/mp4' || mimeType === 'video/webm' || mimeType === 'video/quicktime');
+        // Even a video/mp4 or video/webm label can describe an audio-only container.
+        const ambiguous = mimeType === 'video/mp4' || mimeType === 'video/webm' || mimeType === 'video/quicktime';
         if ((audioHint || ambiguous || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
             buffer.toString('latin1', 0, 4) !== 'OggS' && await isAudioOnlySidecar(buffer, signal)) continue;
       }

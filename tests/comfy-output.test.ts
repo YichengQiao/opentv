@@ -325,7 +325,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     await checkVideoSidecars(t, engine, extras);
   });
 
-  it(engine + ' distinguishes unlabelled soundtracks and cover art from clips with audio', async t => {
+  it(engine + ' distinguishes soundtracks and cover art from clips even with video headers', async t => {
     const { ffmpeg } = await resolveMediaBinaries();
     assert.ok(ffmpeg);
     const dir = await mkdtemp(join(tmpdir(), 'comfy-tracks-'));
@@ -348,6 +348,10 @@ for (const engine of ['comfyui', 'freevideo']) {
           '-c:v', 'copy', '-disposition:v', 'attached_pic']), 'application/x-download']);
       }
       const { run, last } = await checkVideoSidecars(t, engine, extras);
+      for (const item of extras) item[2] = 'video/' + ext;
+      const opts = await workflow(t, extras);
+      await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual((await run()).outputs.map(o => o.buffer), [VALID_MP4_BUFFER, last]);
       extras[0][1] = movie;
       for (const status of [200, 206]) {
         setCompleteResponse(extras, status);
@@ -414,6 +418,11 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['sampler', Buffer.from('DPM++ 2M Karras'), 'application/json'],
       ['fps', Buffer.from('24000/1001'), 'application/json'],
       ['fps', Buffer.from('24000/0'), 'application/octet-stream'],
+      ['model', Buffer.from('flux1-dev.safetensors'), 'application/json'],
+      ['checkpoint', Buffer.from('checkpoints/foo.safetensors'), 'video/mp4'],
+      ['duration', Buffer.from('00:00:03.500'), 'application/json'],
+      ['duration', Buffer.from('00:61:03.500'), 'application/octet-stream'],
+      ['vae', Buffer.from('ENOENT: no such file or directory, open model.safetensors'), 'application/octet-stream'],
       ['duration', Buffer.from('3.5s'), undefined, 200, 'output', 'video/mp4'],
       ['prompt', Buffer.from('{"error":"retry|failed"} extra')],
       ['prompt', Buffer.from('{"Stay"|"Go"}'), 'application/json'],
@@ -507,7 +516,6 @@ for (const engine of ['comfyui', 'freevideo']) {
         { range: 'bytes 0-31/' + VALID_MP4_BUFFER.length }],
       ['middle', json, 'application/json', 206, 'output', undefined, { range: 'bytes 0-10/30' }],
     ] satisfies Candidate[]) {
-      // Label the fixed neighbours so only the varying candidate needs a stream probe.
       const opts = await workflow(t, [['first.mp4', mp4, 'video/mp4'], bad, ['last.mp4', mp4, 'video/mp4']]);
       await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }),
         { code: 'LOCAL_OUTPUT_INVALID' }, bad[0] + ' ' + bad[2]);
@@ -674,6 +682,11 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['fps', Buffer.from('24000/1001')],
       ['frame_rate', Buffer.from('23.976 fps'), 'application/x-download'],
       ['duration', Buffer.from('3.5s')],
+      ['duration', Buffer.from('00:00:03.500'), 'application/octet-stream'],
+      ['model', Buffer.from('flux1-dev.safetensors')],
+      ['checkpoint', Buffer.from('checkpoints/foo.safetensors'), 'application/octet-stream'],
+      ['ckpt_name', Buffer.from('SDXL\\Model (1).ckpt'), 'application/x-download'],
+      ['vae', Buffer.from('vae/model.safetensors')],
       ['prompt', Buffer.from('{"Stay here"|"Come back"}')],
       ['negative_prompt', Buffer.from('[{"No"|"Never"}:rain:0.5]'), 'application/octet-stream'],
       ['positive_prompt', Buffer.from('[{rain|"Run"}:sun:0.5]'), 'text/plain'],
@@ -737,7 +750,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       };
       await Promise.all(paths.map((path, i) => writeFile(path, originals[i])));
       const failures = ['File not found', 'Permission denied', 'Failed to fetch',
-        '404 page not found', '503 Service Temporarily Unavailable', 'No such file or directory'];
+        '404 page not found', '503 Service Temporarily Unavailable', 'No such file or directory',
+        "[Errno 2] No such file or directory: 'clip.mp4'", "ENOENT: no such file or directory, open 'clip.mp4'"];
       middle[2] = 'text/plain';
       for (const message of [
         ...failures,
@@ -814,7 +828,6 @@ for (const engine of ['comfyui', 'freevideo']) {
       const previous = paths.map((_, i) => media(i));
       const incoming = paths.map((_, i) => media(i + 3));
       const read = () => Promise.all(paths.map(path => readFile(path)));
-      // Only the middle response varies. Avoid probing the same two known clips on every cut.
       const files: Candidate[] = incoming.map((body, i) => [i + ext, body, image ? undefined : 'video/mp4']);
       const middle = files[1];
       middle[0] = stale;
