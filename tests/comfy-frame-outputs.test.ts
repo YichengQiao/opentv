@@ -52,13 +52,13 @@ for (const engine of ['comfyui', 'freevideo']) {
         '-i', 'pipe:0', ...format, 'pipe:1'], { input: Buffer.concat([first, end]) });
     }
     const gif = encode(last, true), stale = encode(first), correct = encode(last);
-    let fail = false, includeStale = true;
-    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    let fail = false, includeStale = true, tempGif = false;
+    const request = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: ((init.body as FormData).get('image') as File).name });
       if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
       if (pathname === '/history/job') return Response.json({ job: { outputs: {
-        gif: { gifs: [{ filename: 'take.gif' }] },
+        gif: { gifs: [{ filename: 'take.gif', type: tempGif ? 'temp' : 'output' }] },
         ...(includeStale ? { stale: { videos: [{ filename: 'a.mp4' }] } } : {}),
         good: { videos: [{ filename: 'b.mp4' }] },
       } } });
@@ -85,6 +85,108 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(animationResult.outputs.map(o => o.savedPath), [join(dir, 'take.gif'), join(dir, 'take-2.mp4')]);
     assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
     assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), correct);
+    graph({ gif: animation('first'), good: movie('pair') });
+    const before = request.mock.callCount();
+    await assert.rejects(run('take.gif'), /LAST_FRAME/);
+    assert.equal(request.mock.callCount(), before);
+    graph({ gif: animation('pair'), good: movie('first') });
+    const gifOnly = await run('take.gif');
+    assert.deepEqual(gifOnly.outputs.map(o => o.savedPath), [join(dir, 'take.gif')]);
+    assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
+    tempGif = true;
+    graph({ gif: { class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format: 'image/gif', save_output: false } },
+      good: movie('pair') });
+    await writeFile(join(dir, 'take.gif'), 'previous');
+    await run('take.gif');
+    assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
+  });
+
+  test(engine + ' matches generic movies and thumbnails to their own inputs alongside previews', async t => {
+    const { graph, check, run, dir } = await fixture(t, engine);
+    const saver = (id: string) => ({ class_type: 'CustomSaver', inputs: { images: [id, 0] } });
+    const webp = (id: string) => ({ class_type: 'SaveAnimatedWEBP', inputs: { images: [id, 0] } });
+    const temp = (id: string) => ({ ...movie(id), inputs: { ...movie(id).inputs, save_output: false } });
+    const target = join(dir, 'take.mp4');
+    let thumbnail = false, temporary = false;
+    const request = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: ((init.body as FormData).get('image') as File).name });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: {
+        preview: { images: [{ filename: 'preview', type: temporary ? 'temp' : 'output' }] },
+        save: { images: [{ filename: 'result' }] },
+      } } });
+      assert.equal(pathname, '/view');
+      const preview = searchParams.get('filename') === 'preview';
+      const still = preview ? !temporary : thumbnail;
+      return new Response(new Uint8Array(still ? makeValidPng() : VALID_MP4_BUFFER),
+        { headers: { 'Content-Type': still ? 'image/png' : 'video/mp4' } });
+    });
+    for (const preview of [webp('pair'), webp('first'), temp('first')]) {
+      temporary = preview.class_type === 'VHS_VideoCombine';
+      graph({ save: saver('pair'), preview });
+      await check();
+      await writeFile(target, 'previous');
+      const before = request.mock.callCount();
+      graph({ save: saver('first'), preview });
+      await assert.rejects(run(), /LAST_FRAME/);
+      await assert.rejects(check(), /LAST_FRAME/);
+      assert.equal(request.mock.callCount(), before);
+      assert.equal(await readFile(target, 'utf8'), 'previous');
+      graph({ save: saver('pair'), preview });
+      await run();
+      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+    }
+    thumbnail = true;
+    graph({ save: saver('pair'), preview: movie('first') });
+    await assert.rejects(check(), /LAST_FRAME/);
+    await writeFile(target, 'previous');
+    graph({ save: saver('pair'), preview: temp('first') });
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.equal(await readFile(target, 'utf8'), 'previous');
+    graph({ save: saver('pair'), preview: temp('pair') });
+    await run();
+    assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+  });
+
+  test(engine + ' never treats a known preview as a synthetic history ID', async t => {
+    const { graph, check, run, dir } = await fixture(t, engine);
+    const target = join(dir, 'take.mp4');
+    const preview = { class_type: 'PreviewVideo', inputs: { images: ['first', 0] } };
+    let includeMovie = false;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'upload.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: {
+        preview: { videos: [{ filename: 'stale.mp4' }] },
+        ...(includeMovie ? { save: { videos: [{ filename: 'movie.mp4', type: 'temp' }] } } : {}),
+      } } });
+      assert.equal(pathname, '/view');
+      const bytes = searchParams.get('filename') === 'movie.mp4' ? VALID_MP4_BUFFER : Buffer.concat([VALID_MP4_BUFFER, Buffer.alloc(8)]);
+      return new Response(new Uint8Array(bytes));
+    });
+    graph({ preview, save: movie('pair') });
+    await check();
+    await writeFile(target, 'previous');
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.equal(await readFile(target, 'utf8'), 'previous');
+    includeMovie = true;
+    graph({ preview, save: { ...movie('pair'), inputs: { ...movie('pair').inputs, save_output: false } } });
+    await check();
+    await run();
+    assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+  });
+
+  test(engine + ' rejects bare filename arrays before upload', async t => {
+    const { graph, check, run } = await fixture(t, engine);
+    const request = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
+    for (const key of ['image_batch', 'frames', 'images', 'frame_list']) {
+      graph({ save: { class_type: 'CustomMP4Saver', inputs: { [key]: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] } } });
+      await assert.rejects(check(), /FIRST_FRAME/);
+      await assert.rejects(run(), /FIRST_FRAME/);
+    }
+    assert.equal(request.mock.callCount(), 0);
   });
 
   test(engine + ' checks compound links and literal frame lists on a custom exporter before upload', async t => {
@@ -106,7 +208,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       { first_frame_image: ['first', 0], last_frame_image: ['last', 0] },
       { frames: { __value__: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] } },
       { first_frame_image: '{{FIRST_FRAME}}', last_frame_image: '{{LAST_FRAME}}' },
-      { image_batch: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] },
+      { image_batch: { __value__: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] } },
     ]) {
       const save = { class_type: 'CustomMP4Saver', inputs };
       const preview = { ...movie('first'), inputs: { ...movie('first').inputs, save_output: false } };

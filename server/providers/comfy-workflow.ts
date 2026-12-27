@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
 import { win32 } from 'node:path';
 import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
+import type { ComfyHistoryOutputItem } from './comfy-output.ts';
 import type { LocalGenerationResult, LocalVideoGenerationOptions } from './local-video.ts';
 
-export type VideoFrameInputs = Pick<LocalVideoGenerationOptions, 'image' | 'lastImage' | 'referenceImages'>;
+export type VideoFrameInputs = Pick<LocalVideoGenerationOptions, 'image' | 'lastImage' | 'referenceImages' | 'preferGif'>;
 type ComfyNode = { class_type: string; inputs: Record<string, unknown> };
 type Graph = Record<string, ComfyNode>;
 export type PreparedImageWorkflow = { graph?: Graph; referenceCount: number };
@@ -131,7 +132,7 @@ function isTemporaryOutput(graph: Graph, value: unknown) {
 
 // Each saver must supply its own frames. A separate preview or another movie
 // cannot satisfy a missing input, even if both are in the same history entry.
-const priorities = ['movie', 'custom', 'gif', 'temporaryMovie', 'temporaryGif', 'animation', 'other'] as const;
+const priorities = ['movie', 'custom', 'gif', 'generic', 'temporaryMovie', 'temporaryGif', 'animation'] as const;
 type OutputKind = typeof priorities[number];
 export type ComfyPromptOptions = {
   baseUrl: string;
@@ -168,8 +169,8 @@ function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof fr
     return temporary ? 'temporaryMovie' : 'custom';
   }
   if (/image|audio|gif|webp|png|jpe?g|thumb|mask|text|still|poster|cover/i.test(name)) return;
-  // A generic saver with only an images input could just be a thumbnail.
-  if (!Object.keys(inputs).some(key => /video|movie|clip|frame|batch/i.test(key))) return 'other';
+  // Only the download can tell whether an images-only saver made a movie.
+  if (!temporary && !Object.keys(inputs).some(key => /video|movie|clip|frame|batch/i.test(key))) return 'generic';
   return temporary ? 'temporaryMovie' : 'custom';
 }
 
@@ -209,11 +210,20 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     groups.get(kind)!.set(id, missing);
     checked.set(id, !missing);
   }
-  const kind = priorities.find(key => groups.has(key));
+  // A requested GIF must use its own loaders, even alongside a saved movie.
+  const gif = frames.preferGif ? priorities.find(key => (key === 'gif' || key === 'temporaryGif') && groups.has(key)) : undefined;
+  const kind = gif ?? priorities.find(key => groups.has(key));
   const group = kind && groups.get(kind);
   const primary = new Set(group && [...group.keys()].filter(id => checked.get(id)));
+  // Keep a checked temporary movie available if the generic saver turns
+  // out to be a still. A thumbnail cannot supply frames to that movie.
+  if (kind === 'generic') {
+    for (const id of groups.get('temporaryMovie')?.keys() ?? []) if (checked.get(id)) primary.add(id);
+  }
   if (primary.size) {
-    return { primary, checked, requireMovie: kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' };
+    const requireMovie = kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' ||
+      (kind === 'generic' && groups.size > 1);
+    return { primary, checked, requireMovie };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
@@ -230,8 +240,8 @@ function missingFrame(nodes: Iterable<ComfyNode>, frameLiteral: ReturnType<typeo
     if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveWEBM|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
       if (!isFrameField(key, class_type)) continue;
-      const list = /(?:frames|images|batch|list)$/i.test(key) && Array.isArray(value) && value.every(item => typeof item === 'string');
-      const literal = list ? value : frameLiteral(value);
+      // Bare arrays are links. Only an explicit __value__ can hold a literal list.
+      const literal = frameLiteral(value);
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
@@ -247,6 +257,19 @@ function missingFrame(nodes: Iterable<ComfyNode>, frameLiteral: ReturnType<typeo
   }
 }
 
+// Before the collector chooses saved files over temporary ones, discard
+// unrelated graph nodes. Keep synthetic IDs used by single-output adapters.
+export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromptOptions) {
+  const selection = opts.frameOutputs;
+  if (!selection) return items;
+  const candidates = items.filter(({ nodeId }) => !nodeId || !Object.hasOwn(opts.workflow, nodeId) || selection.checked.has(nodeId));
+  if (opts.preferGif) {
+    const requested = candidates.filter(item => item.nodeId && selection.primary.has(item.nodeId));
+    if (requested.length && requested.every(item => item.type === 'temp')) return requested;
+  }
+  return candidates;
+}
+
 // The download collector can skip a failed transfer. Match by history node,
 // never by the surviving file's position in the result array.
 export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
@@ -260,7 +283,7 @@ export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], se
   const files = outputs.filter(file => file.mimeType === 'image/gif' || checked.get(source(file)) !== false);
   const index = files.findIndex(file => {
     const id = source(file);
-    if (preferGif) return file.mimeType === 'image/gif' && checked.get(id);
+    if (preferGif) return file.mimeType === 'image/gif' && primary.has(id);
     return primary.has(id) && (!requireMovie || file.mimeType.startsWith('video/'));
   });
   if (index < 0) throw Object.assign(new Error('Local generation completed without a matching frame output'), {

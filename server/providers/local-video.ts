@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, selectFrameOutputs, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, frameDownloads, selectFrameOutputs, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
@@ -488,7 +488,8 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
   });
 
   const sources = new Map<string, string>();
-  const outputs = await collectComfyOutputs(outputItems, !!opts.preferImages, opts.signal, async item => {
+  const items = frameDownloads(outputItems, opts);
+  const outputs = await collectComfyOutputs(items, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
       filename: item.filename,
       subfolder: item.subfolder || '',
