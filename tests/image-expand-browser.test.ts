@@ -42,13 +42,17 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
   if (!executablePath || !existsSync('web/dist/index.html')) return t.skip('Requires web build and Chrome');
   const home = await mkdtemp(path.join(os.tmpdir(), 'expand-dialog-'));
   const fixture = manageOpenDesignFixture(t, home);
-  fixture.setEnvironment({ HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0', TMPDIR: home });
+  fixture.setEnvironment({
+    HOME: home, PATH: browserTestConfig.path, OPENTV_TELEMETRY: '0', TMPDIR: home, TEMP: home, TMP: home,
+  });
   const studio = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
     templatesPath: path.join(home, 'templates.json'), enableWatcher: false, tracking: { spmA: null },
   });
   fixture.trackStudio(studio);
   await studio.providers.updateUserSettings({ locale });
+  // Exercise both a mixed batch and a fully restored one in the existing browser runs.
+  const mixed = locale === 'en-US';
   const model = 'gpt-image-2';
   const providerId = 'studio';
   await studio.providers.upsertProvider({ id: 'opendesign-account', enabled: false });
@@ -58,7 +62,8 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
     if (!String(url).endsWith('/images/edits')) return Response.json({ data: [{ id: model }] });
     assert.ok(init?.body instanceof FormData);
     edits.push(init.body);
-    return Response.json({ data: [{ b64_json: answer.toString('base64') }] });
+    const data = [answer, mixed ? original : answer].map(image => ({ b64_json: image.toString('base64') }));
+    return Response.json({ data });
   });
   const { store } = studio;
   const { project, canvas } = await store.createProject({ name: 'Sunset' });
@@ -123,6 +128,16 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
   }
   await page.waitForSelector(`.react-flow__node[data-id="${expanded!.id}"] .otv-media-stage img`);
   await page.waitForNetworkIdle();
+  assert.equal(expanded?.data.outputAssets?.length, 2);
+  await page.$eval(`.react-flow__node[data-id="${expanded!.id}"]`, el => (el as HTMLElement).click());
+  await page.waitForSelector('.otv-image-mask');
+  const warnings = await page.$$eval('.otv-image-mask [role="status"]', items => items.map(item => item.textContent));
+  if (mixed) {
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0]!, /image 2\b/);
+  } else {
+    assert.deepEqual(warnings, []);
+  }
   await shoot('result');
 
   assert.equal(edits.length, 1);
@@ -132,7 +147,7 @@ for (const locale of ['zh-CN', 'en-US'] as const) test('expand a picture into a 
   assert.deepEqual([alpha(10), alpha(wide / 2), alpha(wide - 10)], [0, 255, 0]);
   assert.equal(edits[0].get('size'), '1280x720');
   const result = expanded?.data.outputAssets?.[0];
-  assert.equal(expanded?.data.takeHistory?.at(-1)?.originalMissing, undefined);
+  assert.equal(expanded?.data.takeHistory?.at(-1)?.originalMissing, mixed ? true : undefined);
   const file = PNG.sync.read(await readFile(await store.resolveAssetAbsolutePath(project.id, result!.relativePath)));
   const before = PNG.sync.read(original);
   const pixel = (png: PNG, column: number) => [...png.data.subarray((300 * png.width + column) * 4, (300 * png.width + column) * 4 + 3)];

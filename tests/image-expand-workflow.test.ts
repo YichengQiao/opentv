@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test, type TestContext } from 'node:test';
 import { PNG } from 'pngjs';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { mediaOwner } from '../server/workflows/media-retry.ts';
 import { captureRunInputs, fingerprint } from '../server/workflows/run-review.ts';
+import { activeVisualTake, unrestoredImageNumbers } from '../web/src/utils/takeSpecs.ts';
+import { mediaAction } from './fixtures/media-actions.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 function solid(width: number, height: number, color: number[]) {
@@ -18,8 +21,11 @@ const reshaped = solid(120, 120, [200, 40, 40, 255]);
 const picture = { x: 60, y: 0, width: 120, height: 120 };
 
 /** Answers are used one after the other. An error is thrown after the order was accepted. */
-async function setup(t: TestContext, answers: (Buffer | Error)[], batchCount = 1) {
-  const { studio: { store } } = await createQuotaFixture(t, { mediaBatches: true });
+async function setup(t: TestContext, answers: (Buffer | Buffer[] | Error)[], batchCount = 1) {
+  // The quota fixture clears PATH. Keep the FFmpeg selected for the test run.
+  const { ffmpeg } = await resolveMediaBinaries();
+  assert.ok(ffmpeg);
+  const { studio: { store } } = await createQuotaFixture(t, { mediaBatches: true, ffmpegPath: ffmpeg });
   const member = await mediaOwner();
   assert.ok(member?.accountHash);
   const { project, canvas } = await store.createProject({ name: 'expand' });
@@ -41,7 +47,8 @@ async function setup(t: TestContext, answers: (Buffer | Error)[], batchCount = 1
       }
       const answer = answers.shift()!;
       if (answer instanceof Error) throw answer;
-      return { model: 'fixture', costUsd: 0.25, outputs: [{ buffer: answer, mimeType: 'image/png' }] };
+      const outputs = (Array.isArray(answer) ? answer : [answer]).map(buffer => ({ buffer, mimeType: 'image/png' }));
+      return { model: 'fixture', costUsd: 0.25, outputs };
     },
   });
   const read = async () => (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === 'expanded')!.data;
@@ -89,3 +96,51 @@ test('a recovered order is restored with the frame it was submitted with', async
   assert.equal((await read()).takeHistory?.[0].originalMissing, undefined);
   assert.equal(await width(0), 200);
 });
+
+test('only the expanded pictures kept without restoration are marked in a mixed response', async t => {
+  const { args, executor, read, store, project } = await setup(t, [[matching, reshaped, matching], [matching, matching]]);
+  await executor.runNode(...args);
+  const take = (await read()).takeHistory!.at(-1)!;
+  assert.equal(take.originalMissing, true);
+  assert.deepEqual(take.outputAssets!.map(asset => asset.originalMissing), [undefined, true, undefined]);
+  const images = await Promise.all(take.outputAssets!.map(async asset =>
+    PNG.sync.read(await readFile(await store.resolveAssetAbsolutePath(project.id, asset.relativePath)))));
+  assert.deepEqual(images.map(image => image.width), [200, 120, 200]);
+  assert.deepEqual(images.map(image => image.data[(60 * image.width + 100) * 4]), [20, 200, 20]);
+  await executor.runNode(...args);
+  const next = (await read()).takeHistory!.at(-1)!;
+  assert.equal(next.originalMissing, undefined);
+  assert.deepEqual(next.outputAssets!.map(asset => asset.originalMissing), [undefined, undefined]);
+});
+
+test('a continued batch keeps the notice on the earlier unmodified model output', async t => {
+  const { args, executor, read, store } = await setup(t, [reshaped, new Error('offline'), matching], 2);
+  await assert.rejects(executor.runNode(...args));
+  await executor.runNode(...args, await mediaAction(store, args));
+  const take = (await read()).takeHistory!.at(-1)!;
+  assert.deepEqual(take.outputAssets!.map(asset => asset.originalMissing), [true, undefined]);
+});
+
+for (const legacy of [true, false]) {
+  const notice = legacy ? 'keeps a general warning for older results' : 'names both failed images';
+  test('resuming a mixed expansion ' + notice, async t => {
+    const { args, executor, read, store } = await setup(t, [matching, reshaped, new Error('offline'), reshaped, matching], 4);
+    await assert.rejects(executor.runNode(...args), /offline/);
+    const history = (await read()).takeHistory!;
+    assert.deepEqual(history.map(take => take.originalMissing), [undefined, true]);
+    if (legacy) {
+      // Earlier releases recorded the failure only on the take.
+      for (const take of history) {
+        for (const asset of take.outputAssets!) delete asset.originalMissing;
+      }
+      await store.updateNode(...args, { data: { takeHistory: history, outputAssets: history[1].outputAssets } });
+    }
+    await executor.runNode(...args, await mediaAction(store, args, 'recover'));
+    await executor.runNode(...args, await mediaAction(store, args, 'fill'));
+    const resumed = await read();
+    const take = activeVisualTake(resumed)!;
+    assert.equal(take.originalMissing, true);
+    assert.deepEqual(take.outputAssets!.map(asset => asset.originalMissing), [undefined, legacy ? undefined : true, true, undefined]);
+    assert.deepEqual(unrestoredImageNumbers(take, resumed.takeHistory), legacy ? [] : [2, 3]);
+  });
+}

@@ -14,6 +14,14 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  canvasGroup: {
+    selection: (count: number) => `${count} nodes selected`, duplicate: 'Duplicate', runSelected: 'Run Selected',
+    search: 'Search groups, nodes, prompts or models…',
+    grid: 'Grid layout', horizontal: 'Horizontal layout', vertical: 'Vertical layout',
+    preview: 'Toggle grid preview', actions: 'Group actions',
+    create: 'Group', title: 'Group', remove: 'Ungroup', color: 'Color', rename: 'Rename group', run: 'Run group',
+    toggle: 'Expand or collapse groups', expand: 'Expand all groups', collapse: 'Collapse all groups', locate: 'Locate group',
+  },
   videoUpscale: {
     checkOutput: 'The upscaled video was saved. Check the result because its dimensions or duration differ from the expected settings.',
     url: 'Source video HTTPS URL', source: '1 source video including original audio',
@@ -40,6 +48,9 @@ export const en = {
     noModel: 'No image editing model is available. Add one in Settings.',
     run: 'Expand', suffix: 'Expanded', failed: 'Could not prepare the picture. Try again.',
     unrestored: 'Your original pixels could not be placed back, so this is the picture as the model returned it.',
+    unrestoredBatch: (items: number[]) => items.length
+      ? `The original pixels could not be restored in ${items.length === 1 ? 'image' : 'images'} ${items.join(', ')}.`
+      : 'The original pixels could not be restored in one or more images in this batch.',
     instruction: 'Extend this picture outwards. Fill only the empty border around it with a natural continuation of the scene: same perspective, light, colours, texture and style. Do not move, resize, crop or change the existing picture, and do not add a frame, text or a visible seam.',
   },
   imageMask: {

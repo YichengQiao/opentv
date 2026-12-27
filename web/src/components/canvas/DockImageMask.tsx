@@ -7,7 +7,7 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
-import { activeVisualTake } from '@/utils/takeSpecs';
+import { activeVisualTake, unrestoredImageNumbers } from '@/utils/takeSpecs';
 import { LazyStyle } from '../common/LazyStyle';
 import imageMaskCss from './image-mask.css?inline';
 
@@ -47,8 +47,15 @@ export function DockImageMask({ node, model, busy, setBusy }: {
   const mask = node.data.imageMask;
   const destination = normalizeImageMode(node.data.mode) === 'image-to-image' && node.data.model === model?.id
     ? maskDestination(provider, model) : undefined;
-  const reshaped = activeVisualTake(node.data)?.originalMissing &&
-    <p className="otv-muted" role="status">{expandCopy.unrestored}</p>;
+  const take = activeVisualTake(node.data);
+  const outputs = take?.outputAssets ?? [];
+  const reshaped = take?.originalMissing && (
+    <p className="otv-muted" role="status">
+      {outputs.length > 1
+        ? expandCopy.unrestoredBatch(unrestoredImageNumbers(take, node.data.takeHistory))
+        : expandCopy.unrestored}
+    </p>
+  );
   if (!projectId || !canvas || (!destination && !mask)) return reshaped || null;
   const images = collectConsumedNodeMediaRefs(canvas, node, { entities, editImagesOnly: true });
   const first = images[0];

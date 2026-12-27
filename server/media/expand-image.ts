@@ -90,13 +90,15 @@ export async function restoreOriginal(output: Buffer, paddedPath: string, expand
   }
 }
 
+type ExpandedImage<T> = T & { originalMissing?: true };
+
 /** The model was already paid for, so a picture that cannot be restored is kept as it came back. */
 export async function restoreExpanded<T extends { buffer: Buffer; mimeType?: string; filename?: string }>(
   images: T[], input: ImageEditInputs['expandInput'], signal?: AbortSignal,
-): Promise<{ images: T[]; missed?: true }> {
+): Promise<{ images: ExpandedImage<T>[]; missed?: true }> {
   if (!input) return { images };
   let missed: true | undefined;
-  const restored: T[] = [];
+  const restored: ExpandedImage<T>[] = [];
   for (const image of images) {
     const buffer = await restoreOriginal(image.buffer, input.path, input.expand, signal).catch((error: unknown) => {
       // The message of a failed command holds local paths.
@@ -105,7 +107,7 @@ export async function restoreExpanded<T extends { buffer: Buffer; mimeType?: str
       return undefined;
     });
     if (!buffer) missed = true;
-    restored.push(buffer ? { ...image, buffer, mimeType: 'image/png', filename: undefined } : image);
+    restored.push(buffer ? { ...image, buffer, mimeType: 'image/png', filename: undefined } : { ...image, originalMissing: true });
   }
   return { images: restored, missed };
 }

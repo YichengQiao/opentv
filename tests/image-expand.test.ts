@@ -131,7 +131,7 @@ test('a picture that cannot be restored is kept, without paths in the log', asyn
   const warn = t.mock.method(console, 'warn', () => {});
   const image = { buffer: paint(600, 300, () => [1, 2, 3, 255]) };
   const lost = path.join(os.tmpdir(), 'private-folder', 'gone.png');
-  assert.deepEqual(await restoreExpanded([image], { path: lost, expand }), { images: [image], missed: true });
+  assert.deepEqual(await restoreExpanded([image], { path: lost, expand }), { images: [{ ...image, originalMissing: true }], missed: true });
   assert.equal(warn.mock.callCount(), 1);
   assert.doesNotMatch(warn.mock.calls[0].arguments.map(String).join(' '), /private-folder/);
 });
@@ -141,6 +141,6 @@ test('cancelling stops the restoration and keeps the paid picture', async t => {
   const file = await padded(t);
   const image = { buffer: paint(600, 300, () => [1, 2, 3, 255]) };
   const result = await restoreExpanded([image], { path: file, expand }, AbortSignal.abort());
-  assert.deepEqual(result, { images: [image], missed: true });
+  assert.deepEqual(result, { images: [{ ...image, originalMissing: true }], missed: true });
   assert.equal(warn.mock.callCount(), 0);
 });

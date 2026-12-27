@@ -14,6 +14,14 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  canvasGroup: {
+    selection: (count: number) => `已选 ${count} 个节点`, duplicate: '创建副本', runSelected: '批量运行',
+    search: '搜索分组、节点、提示词或模型…',
+    grid: '宫格排列', horizontal: '水平排列', vertical: '垂直排列',
+    preview: '切换宫格预览', actions: '分组操作',
+    create: '打组', title: '分组', remove: '解组', color: '颜色', rename: '重命名分组', run: '整组执行',
+    toggle: '分组展开与收起', expand: '展开全部分组', collapse: '收起全部分组', locate: '定位到分组',
+  },
   videoUpscale: {
     checkOutput: '高清放大后的视频已保存。尺寸或时长与预期不符，请检查成片。',
     url: '源视频 HTTPS 链接', source: '源视频 1 段（含原声）',
@@ -40,6 +48,9 @@ export const zh = {
     noModel: '没有可用的图片编辑模型，请先在设置中添加。',
     run: '开始扩图', suffix: '扩图', failed: '图片处理失败，请重试。',
     unrestored: '未能还原原图像素，当前显示的是模型返回的原始结果。',
+    unrestoredBatch: (items: number[]) => items.length
+      ? `第 ${items.join('、')} 张图片未能还原原图像素。`
+      : '这批图片中有一张或多张未能还原原图像素。',
     instruction: '向外扩展这张图片。只填充四周的空白区域，自然延续原有场景，保持透视、光线、色彩、质感和风格一致。不要移动、缩放、裁剪或修改原图内容，不要添加边框、文字或明显接缝。',
   },
   imageMask: {

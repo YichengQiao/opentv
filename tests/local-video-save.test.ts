@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ProviderService } from '../server/providers/store.ts';
-import { LocalVideoSaveError, saveLocalVideo } from '../server/providers/local-video-save.ts';
+import { LocalMediaSaveError, saveLocalMedia } from '../server/providers/local-media-save.ts';
 import { VALID_MP4_BUFFER } from './fixtures/media.ts';
 
 const clips = [VALID_MP4_BUFFER, Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')])];
@@ -53,7 +53,7 @@ for (const engine of ['tela', 'sglang']) {
     assert.deepEqual(calls, ['POST /v1/videos']);
     assert.equal(await readFile(target, 'utf8'), 'original');
     assert.equal(await readFile(join(second, 'keep'), 'utf8'), 'untouched');
-    assert.ok(error instanceof LocalVideoSaveError);
+    assert.ok(error instanceof LocalMediaSaveError);
     assert.equal(error.code, 'EISDIR');
     await assert.rejects(error.retrySave(), { code: 'EISDIR' });
     await rename(second, join(dir, 'kept'));
@@ -89,7 +89,7 @@ test('a Tela content download stays available until a single-file retry succeeds
   const error = await service.generateVideo({
     providerId: id, requiredProviderId: id, model: 'local-h3', prompt: 'rain', saveToPath: target,
   }).then(() => assert.fail('expected a failed save'), (error: unknown) => error);
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.deepEqual(calls, ['POST /v1/videos', 'GET /v1/videos/job/content']);
   await rename(target, join(dir, 'kept'));
   await error.retrySave();
@@ -142,9 +142,9 @@ test('rollback restores a backup too large for readFile in bounded chunks and al
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   const cleanup = t.mock.fn(async () => {});
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
     .then(() => assert.fail('expected a failed save'), (error: unknown) => error);
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.equal(cleanup.mock.callCount(), 0);
   assert.ok(reads > 1 && maxRead <= 1024 * 1024 && writes > reads);
@@ -196,10 +196,10 @@ test('a same-size edit during the first backup read stops rollback even with unc
     await rename(from, to);
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
+  await assert.rejects(saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
   assert.ok(sameTime);
   assert.deepEqual(await readFile(first), edited);
-  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-media-'));
   assert.ok(stage);
   assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
 });
@@ -244,16 +244,16 @@ for (const failure of ['an edit to a restored chunk', 'a second backup read fail
       await rename(from, to);
     });
     const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-    const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first)
+    const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first)
       .then(() => assert.fail('expected a failed save'), (error: unknown) => error);
-    assert.ok(triggered && error instanceof LocalVideoSaveError);
-    const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+    assert.ok(triggered && error instanceof LocalMediaSaveError);
+    const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-media-'));
     assert.ok(stage);
     assert.deepEqual(await readFile(join(dir, stage, '0.old')), original);
     const destination = await readFile(first);
     if (failure === 'an edit to a restored chunk') assert.equal(destination[0], 2);
     else assert.deepEqual(destination, original.subarray(0, 1024 * 1024));
-    assert.match(error.message, /incomplete.*\.opentv-video-.*backups/i);
+    assert.match(error.message, /incomplete.*\.opentv-media-.*backups/i);
   });
 }
 
@@ -281,9 +281,9 @@ test('a close error rolls back the batch and defers cleanup until retry', async 
   t.after(() => { fault.mock.restore(); syncBuiltinESMExports(); });
   const cleanup = t.mock.fn(async () => {});
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
     .then(() => assert.fail('expected a close error'), (error: unknown) => error);
-  assert.ok(failed && error instanceof LocalVideoSaveError);
+  assert.ok(failed && error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.equal(cleanup.mock.callCount(), 0);
   assert.equal(await readFile(first, 'utf8'), 'first');
@@ -303,7 +303,7 @@ test('existing writable clips can be saved without creating directory entries', 
   await writeFile(second, 'second');
   await fs.chmod(dir, 0o555);
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first);
+  await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first);
   assert.deepEqual([await readFile(first), await readFile(second)], clips);
   assert.deepEqual((await readdir(dir)).sort(), ['take-2.mp4', 'take.mp4']);
 });
@@ -332,10 +332,10 @@ test('a backup copied from a group-only writable video remains readable for roll
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   const result = { modelId: 'local-h3', providerId: 'local', outputs };
-  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  await assert.rejects(saveLocalMedia(result, first), { code: 'EIO' });
   assert.equal(await readFile(first, 'utf8'), 'original');
   fault.mock.restore();
-  await saveLocalVideo(result, first);
+  await saveLocalMedia(result, first);
   assert.deepEqual([await readFile(first), await readFile(second)], clips);
 });
 
@@ -357,7 +357,7 @@ test('local saves follow filesystem path traversal and preserve link targets and
   await fs.symlink('../shared.mp4', link);
   const target = dir + '/alias/../take.mp4';
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  const saved = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, target);
+  const saved = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, target);
   assert.deepEqual(saved.outputs.map(o => o.savedPath), [target, dir + '/alias/../take-2.mp4']);
   assert.equal(await readFile(join(dir, 'take.mp4'), 'utf8'), 'unrelated');
   assert.deepEqual(await readFile(first), clips[0]);
@@ -383,9 +383,9 @@ test('a prepared relative link creates its missing target and survives rollback 
     }
     await rename(from, to);
   });
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, link)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, link)
     .then(() => assert.fail('expected a failed publish'), (error: unknown) => error);
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.equal(await fs.readlink(link), 'shots/first.mp4');
   await assert.rejects(fs.stat(target), { code: 'ENOENT' });
@@ -421,11 +421,11 @@ test('shared videos retain their owner, group and permissions after rollback and
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   const result = { modelId: 'local-h3', providerId: 'local', outputs };
-  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  await assert.rejects(saveLocalMedia(result, first), { code: 'EIO' });
   assert.equal(await readFile(first, 'utf8'), 'original');
   await checkAccess();
   fault.mock.restore();
-  await saveLocalVideo(result, first);
+  await saveLocalMedia(result, first);
   assert.deepEqual(await readFile(first), clips[0]);
   await checkAccess();
 });
@@ -458,7 +458,7 @@ test('a collaborator can update a writable video without permission to change ow
     throw Object.assign(new Error('not the owner'), { code: 'EPERM' });
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first);
+  await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first);
   assert.equal(chown.mock.callCount(), 0);
   assert.deepEqual(await readFile(alias), clips[0]);
   assert.equal((await fs.stat(first)).ino, original.ino);
@@ -484,9 +484,9 @@ test('a short write followed by an error restores both existing clips before ret
     return write.call(this, data, offset, length, position);
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first)
     .then(() => assert.fail('expected a partial write'), (error: unknown) => error);
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.equal(await readFile(first, 'utf8'), 'first');
   assert.equal(await readFile(second, 'utf8'), 'the longer original second clip');
@@ -535,11 +535,11 @@ test('an explicit access entry survives both rollback and a successful save', as
     await rename(from, to);
   });
   const result = { modelId: 'local-h3', providerId: 'local', outputs: clips.map(buffer => ({ buffer, mimeType: 'video/mp4' })) };
-  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  await assert.rejects(saveLocalMedia(result, first), { code: 'EIO' });
   assert.equal(await readFile(first, 'utf8'), 'original');
   assert.equal(acl(), original);
   fault.mock.restore();
-  await saveLocalVideo(result, first);
+  await saveLocalMedia(result, first);
   assert.deepEqual(await readFile(first), clips[0]);
   assert.equal(acl(), original);
 });
@@ -566,9 +566,9 @@ test('a later publish failure restores existing videos and retries a locked new 
   const cleanup = t.mock.fn(async () => {
     for (const [i, file] of paths.entries()) assert.deepEqual(await readFile(file), outputs[i].buffer);
   });
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, paths[0], cleanup)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, paths[0], cleanup)
     .then(() => assert.fail('expected a failed publish'), (error: unknown) => error);
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.equal(rollbackAttempts, 2);
   assert.equal(cleanup.mock.callCount(), 0);
@@ -596,12 +596,12 @@ test('a short write does not roll back an edit to the unwritten tail', async t =
     throw Object.assign(new Error('write failed'), { code: 'EIO' });
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
-  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
+  await assert.rejects(saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
   const edited = Buffer.from(original);
   clips[0].copy(edited, 0, 0, 12);
   edited[edited.length - 1] = 2;
   assert.deepEqual(await readFile(first), edited);
-  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-media-'));
   assert.ok(stage);
   assert.deepEqual(await readFile(join(dir, stage, '0.old')), original);
 });
@@ -625,14 +625,14 @@ test('rollback preserves an append between truncation and the final metadata che
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   const cleanup = t.mock.fn(async () => {});
-  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+  const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
     .then(() => assert.fail('expected the second save to fail'), (error: unknown) => error);
   assert.equal(cleanup.mock.callCount(), 0);
   assert.deepEqual(await readFile(first), Buffer.concat([clips[0], Buffer.from('extra')]));
-  assert.ok(error instanceof LocalVideoSaveError);
+  assert.ok(error instanceof LocalMediaSaveError);
   assert.equal(error.code, 'EIO');
   assert.match(error.message, /backups/);
-  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-media-'));
   assert.ok(stage);
   assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
 });
@@ -659,9 +659,9 @@ for (const code of ['EBUSY', 'EACCES', 'EPERM']) {
     });
     const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
     const cleanup = t.mock.fn(async () => {});
-    const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+    const error = await saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
       .then(() => assert.fail('expected the second save to fail'), (error: unknown) => error);
-    assert.ok(error instanceof LocalVideoSaveError);
+    assert.ok(error instanceof LocalMediaSaveError);
     assert.equal(error.code, 'EIO');
     assert.equal(checks, 5);
     assert.equal(moves, 2);
@@ -701,7 +701,7 @@ test('rollback rechecks a new clip edited without changing its size or mtime dur
   });
   const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
   const cleanup = t.mock.fn(async () => {});
-  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), { code: 'EIO' });
+  await assert.rejects(saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), { code: 'EIO' });
   assert.equal(cleanup.mock.callCount(), 0);
   assert.ok(sameTime);
   assert.deepEqual(await readFile(first), edited);
@@ -722,10 +722,10 @@ test('rollback preserves a newer edit and retains the original if it cannot rest
     await rename(from, to);
   });
   const cleanup = t.mock.fn(async () => {});
-  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), /backups/);
+  await assert.rejects(saveLocalMedia({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), /backups/);
   assert.equal(cleanup.mock.callCount(), 0);
   assert.equal(await readFile(first, 'utf8'), 'another edit');
-  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-media-'));
   assert.ok(stage);
   assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
 });

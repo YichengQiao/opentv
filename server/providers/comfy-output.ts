@@ -2,6 +2,7 @@ import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -10,7 +11,7 @@ import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isGenericDownloadType, isVideoErrorDocument, readLocalOutputBytes } from './local-video-output.ts';
-import { invalidLocalImage } from './local-image-output.ts';
+import { invalidLocalImage, localOutputImageMime } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
 function numericNodeId(id: unknown): id is string | number {
@@ -177,10 +178,23 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return outputLabel(mime, image) ? mime : undefined;
 }
 
-const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
-// These labels are hints for video workflows only. Image nodes may save a PNG
-// under any of them, and a dropped connection can leave us with no signature.
-const videoSidecars = new Set(['.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent']);
+const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log',
+  '.latent', '.safetensors', '.npy', '.npz', '.pt', '.pth', '.ckpt', '.pkl', '.zip']);
+
+// ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
+function mediaKind({ filename, format }: ComfyHistoryOutputItem) {
+  return classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
+}
+
+function couldBeImage(item: ComfyHistoryOutputItem) {
+  const kind = mediaKind(item);
+  if (kind) return kind === 'image';
+  // Keep unlabelled candidates in the batch so a failed download cannot shift later frames.
+  return !extraSidecars.has(path.extname(item.filename).toLowerCase()) && !hasMediaExtension(item.filename);
+}
+
+// Video workflows can contain auxiliary files with different extensions.
+const videoSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent']);
 
 // A video can start with an audio stream. Only skip an Ogg as a sidecar when
 // every logical stream starts with a known audio codec and reaches its end.
@@ -583,28 +597,24 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
   return /\.gif$/i.test(filename) || outputLabel(mime, false) || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
-// ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
-function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
+function couldBeVideo(item: ComfyHistoryOutputItem) {
   const { filename, format } = item;
   const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
   const ext = path.extname(filename).toLowerCase();
-  if (!image) {
-    // ComfyUI also exports animated GIFs as video. An Ogg can hold either
-    // audio or video, so keep its slot unless history identifies it as audio.
-    if (ext === '.ogg') return !mime?.startsWith('audio/');
-    // A custom node can label an MP4 as image/png. Check the filename independently.
-    if (declaresVideo(item)) return true;
-    // Validate structured history entries even when text/* would classify
-    // them as scripts. A malformed document may be a provider failure.
-    if (mime && structuredFormat(mime)) return true;
-    // Extensionless text and JSON can be an error in a clip's slot. Validate
-    // the complete body before accepting the history label as a document.
-    if (!ext && (mime?.startsWith('text/') || mime === 'application/json' || mime === 'application/x-subrip')) return true;
-  }
+  // ComfyUI also exports animated GIFs as video. An Ogg can hold either
+  // audio or video, so keep its slot unless history identifies it as audio.
+  if (ext === '.ogg') return !mime?.startsWith('audio/');
+  // A custom node can label an MP4 as image/png. Check the filename independently.
+  if (declaresVideo(item)) return true;
+  // Validate structured history entries even when text/* would classify
+  // them as scripts. A malformed document may be a provider failure.
+  if (mime && structuredFormat(mime)) return true;
+  // Extensionless text and JSON can be an error in a clip's slot. Validate
+  // the complete body before accepting the history label as a document.
+  if (!ext && (mime?.startsWith('text/') || mime === 'application/json' || mime === 'application/x-subrip')) return true;
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
-  if (kind) return kind === (image ? 'image' : 'video');
-  // Keep unlabelled candidates in the batch so a failed download cannot shift later outputs.
-  return !extraSidecars.has(ext) && (image || !videoSidecars.has(ext));
+  // Keep unlabelled candidates so a failed download cannot shift later outputs.
+  return kind ? kind === 'video' : !videoSidecars.has(ext);
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
@@ -621,7 +631,7 @@ export async function collectComfyOutputs(
     let missingOutput: Error | undefined;
     for (const item of batch) {
       const { filename } = item;
-      let checkSlot = couldBeOutput(item, image);
+      let checkSlot = image ? couldBeImage(item) : couldBeVideo(item);
       let file;
       try {
         const { response, sourceUrl } = await download(item);
@@ -655,7 +665,7 @@ export async function collectComfyOutputs(
       const { buffer, header, type, sourceUrl } = file;
       const videoLabel = !image && (declaresVideo(item) || outputLabel(type, false));
       const failedClip = videoLabel && isText(buffer, header);
-      let mimeType = failedClip ? undefined : matchingComfyMime(buffer, header, filename, image);
+      let mimeType = image ? localOutputImageMime(buffer) : failedClip ? undefined : matchingComfyMime(buffer, header, filename);
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image && !failedClip) {
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
@@ -678,8 +688,12 @@ export async function collectComfyOutputs(
         continue;
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
-        || matchingComfyMime(Buffer.from([0]), header, '', image);
-      if (!failedClip && !declared && matchingComfyMime(buffer, header, filename, !image)) continue;
+        || matchingComfyMime(Buffer.from([0]), header, '', image)
+        || (image && mediaKind(item) === 'image');
+      // A failed frame may have an audio or video label. Only ignore a
+      // possible image slot when its bytes identify another media format.
+      const imageSlot = image && (checkSlot || couldBeImage({ filename }));
+      if (!failedClip && !declared && (imageSlot ? isMediaContent(buffer) : matchingComfyMime(buffer, header, filename, !image))) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       // Keep a usable clip before an unsupported trailing copy. Never shift
       // a later video into an unresolved container's position.
@@ -688,8 +702,7 @@ export async function collectComfyOutputs(
         continue;
       }
       if (batch === saved) invalidOutput ??= error;
-      const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
-      if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
+      if (imageSlot) missingOutput ??= error;
       // Only an empty leading placeholder can be ignored here. An unrecognized
       // nonempty response still occupies a slot when history omits its type.
       const videoSlot = !image && checkSlot && (outputs.length || buffer.length);
