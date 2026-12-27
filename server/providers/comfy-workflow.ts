@@ -149,6 +149,7 @@ type FrameOutputs = {
   primary: Set<string>;
   checked: Map<string, boolean>;
   requireMovie: boolean;
+  confirmThumbnails?: Set<string>;
 };
 
 function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof frameLiterals>): OutputKind | undefined {
@@ -212,18 +213,23 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
   }
   // A requested GIF must use its own loaders, even alongside a saved movie.
   const gif = frames.preferGif ? priorities.find(key => (key === 'gif' || key === 'temporaryGif') && groups.has(key)) : undefined;
-  const kind = gif ?? priorities.find(key => groups.has(key));
+  let kind = gif ?? priorities.find(key => groups.has(key));
+  // An images-only saver may produce a movie. A separate GIF, even one
+  // with incomplete inputs, cannot displace that movie at a video path.
+  const valid = (key: OutputKind) => Array.from(groups.get(key)?.keys() ?? []).filter(id => checked.get(id));
+  if (!frames.preferGif && kind === 'gif' && valid('generic').length) kind = 'generic';
   const group = kind && groups.get(kind);
-  const primary = new Set(group && [...group.keys()].filter(id => checked.get(id)));
-  // Keep a checked temporary movie available if the generic saver turns
-  // out to be a still. A thumbnail cannot supply frames to that movie.
-  if (kind === 'generic') {
-    for (const id of groups.get('temporaryMovie')?.keys() ?? []) if (checked.get(id)) primary.add(id);
+  const primary = new Set(kind && valid(kind));
+  let confirmThumbnails: Set<string> | undefined;
+  if (kind === 'generic' && primary.size && groups.has('temporaryMovie') && !groups.has('gif')) {
+    // Allow a temporary movie only after the saved outputs prove to be stills.
+    confirmThumbnails = new Set(primary);
+    for (const id of valid('temporaryMovie')) primary.add(id);
   }
   if (primary.size) {
     const requireMovie = kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' ||
       (kind === 'generic' && groups.size > 1);
-    return { primary, checked, requireMovie };
+    return { primary, checked, requireMovie, confirmThumbnails };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);

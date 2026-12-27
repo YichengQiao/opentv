@@ -104,6 +104,7 @@ export interface ComfyHistoryOutputItem {
 export function extractComfyOutputs(
   historyEntry: Record<string, unknown>,
   preferImages = false,
+  preferredNodes?: ReadonlySet<string>,
 ): ComfyHistoryOutputItem[] {
   const outputsObj = historyEntry.outputs as Record<string, Record<string, unknown>> | undefined;
   if (!outputsObj || typeof outputsObj !== 'object') return [];
@@ -112,8 +113,7 @@ export function extractComfyOutputs(
     ? ['images', 'files', 'gifs', 'videos', 'video']
     : ['videos', 'video', 'gifs', 'files', 'images'];
 
-  const found: ComfyHistoryOutputItem[] = [];
-  const seen = new Set<string>();
+  const found = new Map<string, ComfyHistoryOutputItem & { nodeId: string }>();
   for (const [nodeId, nodeOut] of Object.entries(outputsObj)) {
     if (!nodeOut || typeof nodeOut !== 'object') continue;
     for (const k of keys) {
@@ -122,13 +122,16 @@ export function extractComfyOutputs(
       for (const item of list) {
         if (!item || typeof item.filename !== 'string') continue;
         const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        found.push({ ...item, nodeId });
+        // A preview can repeat the saved file. Keep one download in its
+        // original position, attributed to the checked saver when available.
+        const previous = found.get(key);
+        if (!previous || (preferredNodes?.has(nodeId) && !preferredNodes.has(previous.nodeId))) {
+          found.set(key, { ...item, nodeId });
+        }
       }
     }
   }
-  return found;
+  return [...found.values()];
 }
 
 function inferMimeTypeFromFilename(filename: string): string {
@@ -200,11 +203,17 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
 export async function collectComfyOutputs(
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
   download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
+  confirmThumbnails?: ReadonlySet<string>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
   let downloadError: Error | undefined, invalidOutput: Error | undefined, previewError: Error | undefined;
+  // Check both node IDs and individual files. A missing saver or a
+  // failed second download cannot be treated as a confirmed thumbnail.
+  const pending = new Set(confirmThumbnails);
+  let remaining = confirmThumbnails ? saved.filter(item => item.nodeId && pending.has(item.nodeId)).length : 0;
   for (const batch of [saved, previews]) {
+    if (batch === previews && (pending.size || remaining)) break;
     const outputs = [];
     let missingOutput: Error | undefined;
     for (const item of batch) {
@@ -222,6 +231,10 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
+      if (batch === saved && item.nodeId && confirmThumbnails?.has(item.nodeId) && localImageMime(buffer)) {
+        pending.delete(item.nodeId);
+        remaining--;
+      }
       // An empty file can come from a placeholder node, so it is not a failed clip.
       const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
       const mimeType = matchingComfyMime(buffer, header, filename, image);

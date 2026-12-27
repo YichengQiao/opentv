@@ -470,7 +470,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
       });
       const history = await readComfyHistoryEntry(histRes, promptId);
       if (history) {
-        const items = extractComfyOutputs(history.entry, opts.preferImages);
+        const items = extractComfyOutputs(history.entry, opts.preferImages, opts.frameOutputs?.primary);
         if (history.completed || items.length > 0) return items;
       }
 
@@ -508,7 +508,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
     }
     const header = viewRes.headers.get('content-type');
     return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
-  });
+  }, opts.frameOutputs?.confirmThumbnails);
   const selected = opts.frameOutputs ? selectFrameOutputs(outputs, opts.frameOutputs, sources, !!opts.preferGif) : outputs;
   await opts.onProgress?.('Local generation complete');
   return { outputs: selected, predictionId: promptId };

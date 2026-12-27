@@ -101,23 +101,74 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
   });
 
+  test(engine + ' keeps a checked generic movie ahead of saved GIFs in either history order', async t => {
+    const { graph, check, run, dir } = await fixture(t, engine);
+    const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    const target = join(dir, 'take.mp4');
+    let gifFirst = false, failGif = false, thumbnail = false;
+    const request = t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') {
+        const gif = { gifs: [{ filename: 'preview.gif' }] }, save = { images: [{ filename: 'result' }] };
+        return Response.json({ job: { outputs: gifFirst ? { gif, save } : { save, gif } } });
+      }
+      assert.equal(pathname, '/view');
+      if (searchParams.get('filename') === 'preview.gif') {
+        return failGif ? new Response(null, { status: 502 }) : new Response(new Uint8Array(gif));
+      }
+      return new Response(new Uint8Array(thumbnail ? makeValidPng() : VALID_MP4_BUFFER));
+    });
+    for (gifFirst of [false, true]) {
+      graph({ save, gif: animation('pair') });
+      await check();
+      const result = await run();
+      assert.deepEqual(result.outputs.map(o => o.savedPath), [target, join(dir, 'take-2.gif')]);
+      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+      assert.deepEqual(await readFile(join(dir, 'take-2.gif')), gif);
+      await run('take.gif');
+      assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
+      assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), VALID_MP4_BUFFER);
+      failGif = true;
+      await writeFile(target, 'previous');
+      await run();
+      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+      failGif = false;
+      graph({ save, gif: animation('first') });
+      await check();
+      await run();
+      assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+      const before = request.mock.callCount();
+      await assert.rejects(run('take.gif'), /LAST_FRAME/);
+      assert.equal(request.mock.callCount(), before);
+      thumbnail = true;
+      await writeFile(target, 'previous');
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.equal(await readFile(target, 'utf8'), 'previous');
+      thumbnail = false;
+    }
+  });
+
   test(engine + ' matches generic movies and thumbnails to their own inputs alongside previews', async t => {
     const { graph, check, run, dir } = await fixture(t, engine);
     const saver = (id: string) => ({ class_type: 'CustomSaver', inputs: { images: [id, 0] } });
     const webp = (id: string) => ({ class_type: 'SaveAnimatedWEBP', inputs: { images: [id, 0] } });
     const temp = (id: string) => ({ ...movie(id), inputs: { ...movie(id).inputs, save_output: false } });
     const target = join(dir, 'take.mp4');
-    let thumbnail = false, temporary = false;
+    let thumbnail = false, temporary = false, failure = '';
     const request = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: ((init.body as FormData).get('image') as File).name });
       if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
       if (pathname === '/history/job') return Response.json({ job: { outputs: {
         preview: { images: [{ filename: 'preview', type: temporary ? 'temp' : 'output' }] },
-        save: { images: [{ filename: 'result' }] },
+        ...(failure === 'missing' ? {} : { save: { images: [{ filename: 'result' }] } }),
       } } });
       assert.equal(pathname, '/view');
       const preview = searchParams.get('filename') === 'preview';
+      if (!preview && failure) return new Response(null, { status: failure === 'empty' ? 200 : 502 });
       const still = preview ? !temporary : thumbnail;
       return new Response(new Uint8Array(still ? makeValidPng() : VALID_MP4_BUFFER),
         { headers: { 'Content-Type': still ? 'image/png' : 'video/mp4' } });
@@ -144,7 +195,14 @@ for (const engine of ['comfyui', 'freevideo']) {
     graph({ save: saver('pair'), preview: temp('first') });
     await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
     assert.equal(await readFile(target, 'utf8'), 'previous');
+    graph({ save: saver('first'), preview: temp('pair') });
+    await assert.rejects(check(), /LAST_FRAME/);
     graph({ save: saver('pair'), preview: temp('pair') });
+    for (failure of ['missing', 'empty', '502']) {
+      await assert.rejects(run(), failure === '502' ? /HTTP 502/ : { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.equal(await readFile(target, 'utf8'), 'previous');
+    }
+    failure = '';
     await run();
     assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
   });
@@ -153,16 +211,17 @@ for (const engine of ['comfyui', 'freevideo']) {
     const { graph, check, run, dir } = await fixture(t, engine);
     const target = join(dir, 'take.mp4');
     const preview = { class_type: 'PreviewVideo', inputs: { images: ['first', 0] } };
-    let includeMovie = false;
+    let includeMovie = false, duplicate = false, views = 0;
     t.mock.method(globalThis, 'fetch', async (url: string) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: 'upload.png' });
       if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
       if (pathname === '/history/job') return Response.json({ job: { outputs: {
-        preview: { videos: [{ filename: 'stale.mp4' }] },
-        ...(includeMovie ? { save: { videos: [{ filename: 'movie.mp4', type: 'temp' }] } } : {}),
+        preview: { videos: [{ filename: duplicate ? 'movie.mp4' : 'stale.mp4' }] },
+        ...(duplicate || includeMovie ? { save: { videos: [{ filename: 'movie.mp4', type: duplicate ? 'output' : 'temp' }] } } : {}),
       } } });
       assert.equal(pathname, '/view');
+      views++;
       const bytes = searchParams.get('filename') === 'movie.mp4' ? VALID_MP4_BUFFER : Buffer.concat([VALID_MP4_BUFFER, Buffer.alloc(8)]);
       return new Response(new Uint8Array(bytes));
     });
@@ -171,6 +230,11 @@ for (const engine of ['comfyui', 'freevideo']) {
     await writeFile(target, 'previous');
     await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
     assert.equal(await readFile(target, 'utf8'), 'previous');
+    duplicate = true;
+    await run();
+    assert.deepEqual(await readFile(target), VALID_MP4_BUFFER);
+    assert.equal(views, 1);
+    duplicate = false;
     includeMovie = true;
     graph({ preview, save: { ...movie('pair'), inputs: { ...movie('pair').inputs, save_output: false } } });
     await check();
@@ -233,7 +297,8 @@ test('separate movie branches cannot pool their frames and still savers do not o
     { image: makeValidPng(), lastImage: makeValidPng(0, 0, 255) });
   await assert.rejects(check({ a: movie('first'), b: movie('last') }), /LAST_FRAME/);
   for (const class_type of ['SaveThumbnail', 'SaveJPG', 'CustomSaver']) {
-    const still = (id: string) => ({ class_type, inputs: { images: [id, 0] } });
+    const format = class_type === 'CustomSaver' ? 'image/webp' : undefined;
+    const still = (id: string) => ({ class_type, inputs: { images: [id, 0], format } });
     await check({ still: still('first'), gif: animation('pair') });
     await assert.rejects(check({ still: still('pair'), gif: animation('first') }), /LAST_FRAME/);
   }
