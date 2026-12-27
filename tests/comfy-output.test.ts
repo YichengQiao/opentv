@@ -332,7 +332,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     t.after(() => rm(dir, { recursive: true, force: true }));
     const cover = join(dir, 'cover.png');
     await writeFile(cover, makeValidPng(0, 0, 255, 32, 32));
-    for (const [ext, audio, video] of [['mp4', 'aac', 'mpeg4'], ['webm', 'libvorbis', 'libvpx']]) {
+    for (const [ext, audio, video, mime] of [
+      ['mp4', 'aac', 'mpeg4', 'video/mp4'], ['webm', 'libvorbis', 'libvpx', 'video/webm'],
+      ['mkv', 'pcm_s16le', 'mpeg4', 'video/x-matroska'], ['avi', 'pcm_s16le', 'mpeg4', 'video/x-msvideo'],
+    ]) {
       const encode = async (name: string, args: string[]) => {
         const file = join(dir, name + '.' + ext);
         execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=0.25',
@@ -348,7 +351,7 @@ for (const engine of ['comfyui', 'freevideo']) {
           '-c:v', 'copy', '-disposition:v', 'attached_pic']), 'application/x-download']);
       }
       const { run, last } = await checkVideoSidecars(t, engine, extras);
-      for (const item of extras) item[2] = 'video/' + ext;
+      for (const item of extras) item[2] = mime;
       const opts = await workflow(t, extras);
       await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
       assert.deepEqual((await run()).outputs.map(o => o.buffer), [VALID_MP4_BUFFER, last]);
@@ -398,8 +401,24 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['subtitles', Buffer.from('1\r\n00:00:00,000 --> 00:00:01,000\r\nHello\r\n'), 'application/x-subrip', 200, 'output'],
       ['captions', Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n'), 'text/vtt', 200, 'output'],
     ];
+    for (const header of [undefined, 'application/octet-stream', 'application/x-download']) {
+      extras.push(
+        ['yaml-' + header, Buffer.from('seed: 42'), header, 200, 'output', 'application/yaml'],
+        ['xml-' + header, Buffer.from('<job><note><![CDATA[2 < 3]]></note><fps>24</fps></job>'), header, 200, 'output', 'text/xml'],
+        ['steps-' + header, Buffer.from('{"step":1}\n{"step":2}'), header, 200, 'output', 'application/x-ndjson'],
+      );
+    }
     await checkVideoSidecars(t, engine, extras);
     for (const bad of [
+      ['middle', Buffer.from('<job><message>Failed to load video</message></job>'), undefined, 200, 'output', 'text/xml'],
+      ['middle', Buffer.from('seed: ['), undefined, 200, 'output', 'text/yaml'],
+      ['middle', Buffer.from('<job><fps></job>'), 'application/octet-stream', 200, 'output', 'application/xml'],
+      ['middle', Buffer.from('{"step":1}\n{"step":'), undefined, 200, 'output', 'application/x-ndjson'],
+      ['middle', Buffer.from('{"step":1}\n{"message":"Failed to load video"}'), undefined, 200, 'output', 'application/ndjson'],
+      ['middle', Buffer.from('message: Failed to load video'), undefined, 200, 'output', 'application/yaml'],
+      ['video_codec', Buffer.from('h264'), undefined, 200, 'output', 'video/mp4'],
+      ['video_codec', Buffer.from('failed'), 'application/octet-stream'],
+      ['size', Buffer.from('1280x720'), 'video/mp4'],
       ['take.mp4', json, 'application/json'],
       ['take.mp4', Buffer.from('123456789'), 'application/json'],
       ['take.mp4', Buffer.from('true'), 'application/json'],
@@ -687,6 +706,12 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['checkpoint', Buffer.from('checkpoints/foo.safetensors'), 'application/octet-stream'],
       ['ckpt_name', Buffer.from('SDXL\\Model (1).ckpt'), 'application/x-download'],
       ['vae', Buffer.from('vae/model.safetensors')],
+      ['unet_name', Buffer.from('diffusion_models/core.gguf')],
+      ['clip_name', Buffer.from('clip_l.safetensors'), 'application/octet-stream'],
+      ['lora_name', Buffer.from('style.safetensors'), 'application/x-download'],
+      ['resolution', Buffer.from('1080p')],
+      ['size', Buffer.from('1280x720'), 'application/octet-stream'],
+      ['video_codec', Buffer.from('h264'), 'application/x-download'],
       ['prompt', Buffer.from('{"Stay here"|"Come back"}')],
       ['negative_prompt', Buffer.from('[{"No"|"Never"}:rain:0.5]'), 'application/octet-stream'],
       ['positive_prompt', Buffer.from('[{rain|"Run"}:sun:0.5]'), 'text/plain'],
@@ -750,6 +775,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       };
       await Promise.all(paths.map((path, i) => writeFile(path, originals[i])));
       const failures = ['File not found', 'Permission denied', 'Failed to fetch',
+        'Traceback (most recent call last):\n  File "worker.py"\nValueError: missing clip',
+        'upstream connect error or disconnect/reset before headers. reset reason: connection failure',
+        'The requested URL was not found on this server.', 'Missing URL', 'Failed to load video',
+        'The requested URL was not found on the server. Check the address and try again.',
         '404 page not found', '503 Service Temporarily Unavailable', 'No such file or directory',
         "[Errno 2] No such file or directory: 'clip.mp4'", "ENOENT: no such file or directory, open 'clip.mp4'"];
       middle[2] = 'text/plain';

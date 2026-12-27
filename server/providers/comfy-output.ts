@@ -222,7 +222,7 @@ function isArchiveSidecar(buffer: Buffer, header: string | null, filename: strin
 
 // A MIME type is a hint, not proof. ASF and Matroska can both start with
 // an audio stream and still contain a video track.
-const audioFormats = remakeFormats.audio + ',asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
+const audioFormats = remakeFormats.audio + ',avi,asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
 async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
   // Avoid a temporary file and a process for silent MP4s. A handler box
   // carries its track type after the flags and component type. Any possible
@@ -297,6 +297,10 @@ function isFailureHeading(text: string, statusField = false) {
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
+  if (/^traceback \(most recent call last\)$/.test(reason)) return true;
+  if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
+  if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
+  if (/^(?:missing url|url (?:not found|is missing)|failed to load video)$/.test(reason)) return true;
   if (/^(?:page not found|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:file not found|permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
@@ -342,17 +346,50 @@ function isSubtitleDocument(text: string) {
   return cues > 0;
 }
 
+// Accept only a single, balanced metadata tree. A closing root tag alone
+// doesn't distinguish a complete document from a broken nested element.
+function isXmlMetadata(text: string) {
+  const xml = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, data?: string) =>
+    data?.replaceAll('<', '&lt;') ?? '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+  const tag = /<(\/?)([a-z_:][\w:.-]*)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/iy;
+  const stack: string[] = [];
+  let start = 0;
+  while (start < xml.length) {
+    const next = xml.indexOf('<', start);
+    if (next < 0 || (!stack.length && next !== 0)) return false;
+    const value = xml.slice(start, next).trim();
+    if (/^(?:message|detail)$/i.test(stack.at(-1) ?? '') && isFailureHeading(value)) return false;
+    tag.lastIndex = next;
+    const match = tag.exec(xml);
+    if (!match) return false;
+    const [, closing, name, attributes, empty] = match;
+    if (closing) {
+      if (attributes || empty || stack.pop() !== name) return false;
+    } else {
+      if (/^(?:html|error|errors)$/i.test(name)) return false;
+      if (!empty) stack.push(name);
+    }
+    start = tag.lastIndex;
+  }
+  return !!xml && !stack.length;
+}
+
+function structuredFormat(type: string) {
+  if (/^(?:application|text)\/(?:x-)?ya?ml$/.test(type)) return 'yaml';
+  if (/^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type)) return 'lines';
+  if (type === 'application/xml' || type === 'text/xml') return 'xml';
+}
+
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
   const type = header?.split(';')[0].trim().toLowerCase() ?? '';
   // An unlabelled response needs a recognizable setting or a complete document.
   const generic = isGenericDownloadType(type);
-  const yaml = /^(?:application|text)\/(?:x-)?ya?ml$/.test(type);
-  const lines = /^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type);
   const format = generic && typeof item.format === 'string' ? item.format.split(';')[0].trim().toLowerCase() : type;
+  const structured = structuredFormat(format);
   const json = format === 'application/json' || format === 'text/json' || (generic && /\.json$/i.test(item.filename));
-  if (!generic && !yaml && !lines && !json && !type.startsWith('text/') && type !== 'application/xml' && type !== 'application/x-subrip') return false;
+  if (!generic && !structured && !json && !type.startsWith('text/') && type !== 'application/x-subrip') return false;
   if (type === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
@@ -361,17 +398,29 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     const plain = format === 'text/plain';
     const prompt = /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
     if (!text) return plain && prompt;
+    // A structured history format survives a generic download header. Parse
+    // it before trying filename guesses or treating a prompt as arbitrary text.
+    if (structured === 'xml') return isXmlMetadata(text);
+    if (structured === 'yaml') {
+      const doc = parseDocument(text, { logLevel: 'silent' });
+      if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
+      // Allow ordinary anchors under the parser's bounded alias limit.
+      return isMetadata(doc.toJS());
+    }
+    if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if (generic && !json) {
       // These common settings are not JSON. Match both the name and value.
-      if (/^(?:(?:image|video|frame)[ _-]?)?resolution$/.test(name) && /^\d+\s*[xX\u00d7]\s*\d+$/.test(text)) return true;
+      if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name) &&
+          /^(?:\d+\s*[xX\u00d7]\s*\d+|\d{3,4}[pi])$/i.test(text)) return true;
+      if (/^video[ _-]?codec$/.test(name) && /^[a-z][\w.-]*$/i.test(text)) return !isFailureHeading(text, true);
       if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
       if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
         if (/^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
         if (/^\d+:[0-5]\d:[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
       }
-      if (/^(?:model|checkpoint|ckpt|vae)(?:[ _-]?name)?$/.test(name) &&
+      if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name) &&
           /^[\p{L}\p{N}_. ()+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(text)) return isDocumentText(text);
       if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.+-]*(?: +[\w.+-]+)*$/i.test(text)) {
         return isDocumentText(text);
@@ -404,24 +453,11 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         return isDocumentText(text);
       }
     }
-    if (yaml) {
-      const doc = parseDocument(text, { logLevel: 'silent' });
-      if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
-      // Allow ordinary anchors under the parser's bounded alias limit.
-      return isMetadata(doc.toJS());
-    }
-    if (lines) return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
     if (generic || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
     if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
     if (type === 'application/x-subrip' || type === 'text/srt' || type === 'text/x-srt') {
       return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);
-    }
-    if (type === 'application/xml' || type === 'text/xml') {
-      const xml = text.replace(/<!--[\s\S]*?-->/g, '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
-      const root = /^<([\w:.-]+)(?:\s[^>]*)?\/?>/.exec(xml);
-      if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
-      return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
     }
     return isDocumentText(text);
   } catch (error) {
@@ -447,6 +483,9 @@ function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
     if (ext === '.ogg') return !mime?.startsWith('audio/');
     // A custom node can label an MP4 as image/png. Check the filename independently.
     if (declaresVideo(item)) return true;
+    // Validate structured history entries even when text/* would classify
+    // them as scripts. A malformed document may be a provider failure.
+    if (mime && structuredFormat(mime)) return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
@@ -505,8 +544,8 @@ export async function collectComfyOutputs(
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
-        // Even a video/mp4 or video/webm label can describe an audio-only container.
-        const ambiguous = mimeType === 'video/mp4' || mimeType === 'video/webm' || mimeType === 'video/quicktime';
+        // Containers labelled as video can also carry a standalone soundtrack.
+        const ambiguous = mimeType && /^video\/(?:mp4|webm|quicktime|x-matroska|x-msvideo|avi)$/.test(mimeType);
         if ((audioHint || ambiguous || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
             buffer.toString('latin1', 0, 4) !== 'OggS' && await isAudioOnlySidecar(buffer, signal)) continue;
       }
