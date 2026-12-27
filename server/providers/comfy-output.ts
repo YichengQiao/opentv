@@ -93,6 +93,22 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
   return { entry, completed: status?.completed === true || state === 'success' };
 }
 
+export async function readComfyDownload(response: Response, sourceUrl: string) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  // /view requests the whole file. A prefix can still have a valid media signature.
+  if (response.status === 206) {
+    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
+    if (!range || Number(range[1]) !== buffer.length - 1 || Number(range[2]) !== buffer.length) {
+      throw localFailure(Object.assign(new Error('Incomplete local output download.'), { code: 'LOCAL_OUTPUT_INVALID' }), 'output');
+    }
+  }
+  return { buffer, header: response.headers.get('content-type'), sourceUrl };
+}
+
 export interface ComfyHistoryOutputItem {
   filename: string;
   subfolder?: string;

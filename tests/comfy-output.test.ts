@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
-import { makeValidPng } from './fixtures/media.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { generateLocalImage, generateLocalVideo } from '../server/providers/local-video.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 import { formatUserError } from '../web/src/utils/errorDisplay.ts';
@@ -21,7 +21,7 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
 type Candidate = [
   filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated',
-  type?: string | null, format?: string,
+  type?: string | null, format?: string, range?: string,
 ];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
@@ -39,7 +39,8 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
     if (url.pathname === '/object_info/MiniMaxH3ImageGenerate') return res.end(JSON.stringify({ MiniMaxH3ImageGenerate: {} }));
     if (url.pathname === '/view') {
       onView?.();
-      const [, body, mime, status = 200] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      const [, body, mime, status = 200, , , range] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      if (range) res.setHeader('Content-Range', range);
       if (status === 'disconnect') return res.destroy();
       if (status === 'truncated') {
         res.writeHead(200, { 'Content-Length': body.length + 1, Connection: 'close' });
@@ -84,6 +85,39 @@ for (const [kind, generate, wrong, expected] of [
       await assert.rejects(generate({ ...opts, onProgress: message => { progress.push(message); } }),
         { code: 'LOCAL_OUTPUT_INVALID' });
       assert.ok(!progress.includes('Local generation complete'));
+    });
+  }
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const video of [true, false]) {
+    it(engine + ' only saves a complete /view range for ' + (video ? 'video' : 'image') + ' output', async t => {
+      const dir = await mkdtemp(join(tmpdir(), 'comfy-range-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const filename = video ? 'clip.mp4' : 'frame.png';
+      const saveToPath = join(dir, filename);
+      const full = video ? VALID_MP4_BUFFER : makeValidPng(20, 40, 60);
+      await writeFile(saveToPath, full);
+      const item: Candidate = [filename, full.subarray(0, 32), video ? 'video/mp4' : 'image/png', 206];
+      const { baseUrl } = await workflow(t, [item]);
+      const providerId = 'local-minimax-h3';
+      const service = new ProviderService(join(dir, 'config.json'));
+      await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+        baseUrl, notes: 'engine=' + engine });
+      const input = { providerId, requiredProviderId: providerId, prompt: 'blue', saveToPath };
+      const run = () => video ? service.generateVideo({ ...input, model: 'local-h3' })
+        : service.generateImage({ ...input, model: 'local/minimax-h3-image' });
+      const complete = 'bytes 0-' + (full.length - 1) + '/' + full.length;
+      for (const range of ['bytes 0-31/' + full.length, undefined, 'bytes 0-31/*', 'bytes 1-32/33', complete]) {
+        item[6] = range;
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readFile(saveToPath), full);
+      }
+      item[1] = full;
+      item[6] = complete;
+      await writeFile(saveToPath, 'previous');
+      assert.deepEqual((await run()).outputs[0].buffer, full);
+      assert.deepEqual(await readFile(saveToPath), full);
     });
   }
 }
@@ -239,6 +273,12 @@ for (const [engine, type, slot] of [
       await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
       assert.deepEqual(await saved(), previous);
     }
+    files[slot][1] = frames[slot].subarray(0, 32);
+    files[slot][3] = 206;
+    files[slot][6] = 'bytes 0-31/' + frames[slot].length;
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(await saved(), previous);
+    files[slot][6] = undefined;
     files[slot][1] = frames[slot];
     files[slot][3] = 502;
     await assert.rejects(run(), /HTTP 502/);
