@@ -477,6 +477,38 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, movie, last]);
   });
 
+  it(engine + ' keeps the original takes when an unlabelled download returns an HTTP error', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-http-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(name => join(dir, name));
+    const clips = paths.map((_, i) => Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, i])]));
+    const originals = paths.map((_, i) => Buffer.from('original ' + i));
+    const read = () => Promise.all(paths.map(path => readFile(path)));
+    const middle: Candidate = ['middle', clips[1], 'text/plain', 200, 'output'];
+    const { baseUrl } = await workflow(t, [['first.mp4', clips[0]], middle, ['last.mp4', clips[2]]]);
+    const service = new ProviderService(join(dir, 'config.json'));
+    const providerId = 'local-minimax-h3';
+    await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+      baseUrl, notes: 'engine=' + engine });
+    const run = () => service.generateVideo({ providerId, model: 'local-h3', prompt: 'rain', saveToPath: paths[0] });
+    for (const status of [200, 206]) {
+      const respond = (body: Buffer) => {
+        middle[1] = body;
+        middle[3] = status;
+        middle[6] = status === 206 ? { range: 'bytes 0-' + (body.length - 1) + '/' + body.length } : undefined;
+      };
+      await Promise.all(paths.map((path, i) => writeFile(path, originals[i])));
+      for (const message of ['404 Not Found - file missing', '403 Forbidden (expired)', 'HTTP 404 Not Found']) {
+        respond(Buffer.from(message));
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
+        assert.deepEqual(await read(), originals);
+      }
+      respond(clips[1]);
+      await run();
+      assert.deepEqual(await read(), clips);
+    }
+  });
+
   it(engine + ' keeps all three images when a middle download with a sidecar name disconnects', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'comfy-interrupted-'));
     t.after(() => rm(dir, { recursive: true, force: true }));

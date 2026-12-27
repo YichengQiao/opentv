@@ -254,8 +254,14 @@ function isMetadata(value: unknown) {
 function isFailureHeading(text: string) {
   const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
-  const reason = message.replace(/^[45]\d\d(?:\s+|$)/, '');
-  if (httpErrors.has(reason) || (message !== reason && (!reason || reason.startsWith('- ')))) return true;
+  const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
+  if (httpErrors.has(reason)) return true;
+  if (message !== reason) {
+    // A numbered status can carry a detail like "403 Forbidden (expired)".
+    // Keep prompt text such as "Error 404 on a neon sign" intact.
+    const label = reason.split(/\(|\s[-\u2013\u2014]\s/, 1)[0].trim();
+    if (!reason || reason.startsWith('- ') || httpErrors.has(label)) return true;
+  }
   if (/^error(?:$|[.!]|\s+-\s)/.test(heading)) return true;
   if (message !== heading && /^(?:occurred|while|loading|processing|rendering|generating|downloading|saving|fetching)\b/.test(reason)) return true;
   return /^(?:(?:render|generation|request) failed|not found|access denied|(?:server|internal|http) error)\b/.test(reason);
