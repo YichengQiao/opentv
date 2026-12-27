@@ -55,6 +55,18 @@ test('a 206 video download must account for the entire file and match the receiv
   }
 });
 
+test('decoded bytes alone cannot establish a complete encoded video range', async () => {
+  const size = VALID_MP4_BUFFER.length;
+  for (const [name, value] of [['Content-Encoding', 'gzip'], ['Content-Length', size + '.0']]) {
+    const headers = new Headers({ 'Content-Range': `bytes 0-${size - 1}/${size}` });
+    headers.set(name, value);
+    const response = new Response(new Uint8Array(VALID_MP4_BUFFER), { status: 206, headers });
+    const prefixes: Buffer[] = [];
+    await assert.rejects(readLocalOutputBytes(response, prefix => prefixes.push(prefix)), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.deepEqual(prefixes, [VALID_MP4_BUFFER.subarray(0, 128)]);
+  }
+});
+
 for (const engine of ['tela', 'sglang'] as const) {
   test(engine + ' validates the complete video batch before saving files or cleaning up the job', async t => {
     const dir = await mkdtemp(join(tmpdir(), 'local-video-'));

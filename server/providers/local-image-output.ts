@@ -1,4 +1,5 @@
-import { localFailure } from './local-diagnostics.ts';
+import { localFailure, localResponseError } from './local-diagnostics.ts';
+import { fetchLocalOutput, hasCompleteRange } from './local-output-download.ts';
 import { localImageMime } from './local-image-format.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
@@ -83,4 +84,16 @@ export async function readLocalImageOutputs(
     outputs.push({ ...output, mimeType });
   }
   return outputs;
+}
+
+export async function downloadLocalImage(sourceUrl: string, init: RequestInit, engine: 'Tela' | 'local'): Promise<LocalMediaOutput> {
+  const response = await fetchLocalOutput(sourceUrl, init);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw localResponseError(response.status, `Failed to download ${engine} image (${response.status})`, 'output');
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!hasCompleteRange(response, buffer.length)) throw invalidOutput();
+  const mimeType = response.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
+  return { buffer, mimeType, sourceUrl };
 }

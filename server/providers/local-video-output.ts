@@ -1,6 +1,6 @@
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { inspectLocalVideoOutput } from '../media/validate-media.ts';
-import { compatibleFetch } from './compatible.ts';
+import { hasCompleteRange } from './local-output-download.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
@@ -131,31 +131,6 @@ export async function readLocalVideoDownload(response: Response, sourceUrl: stri
   return { buffer, mimeType, sourceUrl };
 }
 
-// Content-Range counts encoded bytes. Fetch transparently decompresses the body,
-// so count each response before decoding, including transfers without Content-Length.
-const transfers = new WeakMap<Response, { bytes: number }>();
-
-export async function fetchLocalOutput(url: string, init: RequestInit) {
-  // Keep the download dispatcher out of the desktop sidecar's startup bundle.
-  const { Dispatcher1Wrapper, getGlobalDispatcher } = (await import('undici')).default;
-  let current: { bytes: number } | undefined;
-  const dispatcher = new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (opts, handler) => {
-    // A redirect starts a new transfer. Only the final response's bytes count.
-    const transfer = { bytes: 0 };
-    current = transfer;
-    const forward = handler.onResponseData?.bind(handler);
-    handler.onResponseData = (controller, chunk) => {
-      transfer.bytes += chunk.byteLength;
-      forward?.(controller, chunk);
-    };
-    return dispatch(opts, handler);
-  }));
-  const options = { ...init, dispatcher };
-  const response = await compatibleFetch(url, options);
-  if (current && response.status === 206) transfers.set(response, current);
-  return response;
-}
-
 // A failed arrayBuffer() loses every byte already received. Keep enough of
 // the decoded body to identify an interrupted download with a stale filename.
 async function readOutputBody(response: Response, onIncomplete?: (prefix: Buffer) => void) {
@@ -182,17 +157,10 @@ async function readOutputBody(response: Response, onIncomplete?: (prefix: Buffer
 export async function readLocalOutputBytes(response: Response, onIncomplete?: (prefix: Buffer) => void) {
   const buffer = await readOutputBody(response, onIncomplete);
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
-  if (response.status === 206) {
-    const range = /^bytes 0+-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
-    const total = Number(range?.[2]);
-    const received = transfers.get(response)?.bytes ?? buffer.length;
-    const length = response.headers.get('content-length');
-    if (!range || !Number.isSafeInteger(total) || Number(range[1]) !== total - 1 ||
-        (length !== null && Number(length) !== total) || received !== total) {
-      // A signature can identify a missing batch item, but never return the fragment as media.
-      onIncomplete?.(buffer.subarray(0, 128));
-      throw invalidVideoError('Local H3 returned an incomplete media download.');
-    }
+  if (!hasCompleteRange(response, buffer.length)) {
+    // A signature can identify a missing batch item, but never return the fragment as media.
+    onIncomplete?.(buffer.subarray(0, 128));
+    throw invalidVideoError('Local H3 returned an incomplete media download.');
   }
   return buffer;
 }
