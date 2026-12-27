@@ -16,15 +16,19 @@ export function completeOggPage(tail: Buffer): boolean {
 // while the video still has frames outstanding, even in a playable file.
 export function truncatedOggStreams(buf: Buffer): boolean {
   if (buf.toString('latin1', 0, 4) !== 'OggS') return false;
-  const open = new Set<number>();
+  const nextPage = new Map<number, number>();
   for (let start = 0; start < buf.length;) {
     if (buf.toString('latin1', start, start + 4) !== 'OggS' || buf[start + 4] !== 0) return true;
     const end = pageEnd(buf, start);
     if (end < 0) return true;
     const serial = buf.readUInt32LE(start + 14);
-    if (buf[start + 5]! & 4) open.delete(serial);
-    else open.add(serial);
+    const sequence = buf.readUInt32LE(start + 18);
+    const expected = nextPage.get(serial);
+    if (expected !== undefined && sequence !== expected) return true;
+    // Page numbers wrap at 2^32 independently for each interleaved stream.
+    if (buf[start + 5]! & 4) nextPage.delete(serial);
+    else nextPage.set(serial, (sequence + 1) >>> 0);
     start = end;
   }
-  return open.size !== 0;
+  return nextPage.size !== 0;
 }

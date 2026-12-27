@@ -207,6 +207,17 @@ for (const engine of ['tela', 'sglang'] as const) {
     const frames = Number(execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
       '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', 'pipe:0'], { input: prefix }));
     assert.ok(frames > 0 && frames < 48);
+    // Remove the last interior video page, keeping both end markers and the first keyframe.
+    const videoSerial = audioFirst.readUInt32LE(prefix.length + 14);
+    let next = prefix.length;
+    let page = lastPage;
+    while (prefix.readUInt32LE(page + 14) !== videoSerial) {
+      next = page;
+      page = prefix.lastIndexOf('OggS', page - 1);
+      assert.ok(page > 0);
+    }
+    assert.ok(prefix.readUInt32LE(page + 18) > 2);
+    const missingPage = Buffer.concat([prefix.subarray(0, page), audioFirst.subarray(next)]);
     const rejectSecondClip = async (incomplete: Buffer) => {
       sample = incomplete;
       result = { outputs: ['/valid.mp4', '/sample'] };
@@ -220,6 +231,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       for (const probe of [ffprobe, undefined]) {
         Object.assign(tools, { ffprobe: probe });
         await rejectSecondClip(prefix);
+        await rejectSecondClip(missingPage);
       }
     } finally {
       Object.assign(tools, { ffprobe });
