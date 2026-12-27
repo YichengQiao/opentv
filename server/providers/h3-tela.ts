@@ -24,6 +24,7 @@ export interface TelaMediaOutput {
 }
 
 export interface TelaVideoGenerationOptions {
+  deferCleanup?: (cleanup: () => Promise<void>) => void;
   baseUrl?: string;
   apiKey?: string;
   model: string;
@@ -333,6 +334,13 @@ export async function generateViaTelaVideo(
   let phase: 'submit' | 'poll' = 'submit';
 
   const cleanupJob = async (id?: string, timeoutMs = 5_000) => {
+    // Keep completed jobs until the caller has saved every requested clip.
+    const remove = () => deleteJob(id, timeoutMs);
+    if (opts.deferCleanup) opts.deferCleanup(remove);
+    else await remove();
+  };
+
+  const deleteJob = async (id: string | undefined, timeoutMs: number) => {
     if (typeof id !== 'string' || !id.trim() || id === '.' || id === '..') return;
     try {
       const response = await fetch(`${videosUrl}/${encodeURIComponent(id)}`, {
@@ -412,12 +420,12 @@ export async function generateViaTelaVideo(
       job = (await pollRes.json()) as TelaVideoJobResponse;
     } catch (error) {
       // DELETE cancels a pending render. Leave completed jobs available if downloading fails.
-      if (pollSignal?.aborted) await cleanupJob(jobId, 2_000);
+      if (pollSignal?.aborted) await deleteJob(jobId, 2_000);
       throw error;
     }
   }
 
-  await cleanupJob(jobId, 2_000);
+  await deleteJob(jobId, 2_000);
   throw new Error(`Tela video job ${jobId} timed out`);
 }
 

@@ -67,10 +67,12 @@ for (const engine of ['tela', 'sglang'] as const) {
     const tools = await resolveMediaBinaries();
     const { ffmpeg, ffprobe } = tools;
     assert.ok(ffmpeg && ffprobe);
-    const encode = async (format: string, codec: string) => {
+    const encode = async (format: string, codec: string, options: string[] = []) => {
       const file = join(dir, 'sample.' + format);
-      const input = codec === 'aac' ? 'anullsrc=r=8000:cl=mono' : 'testsrc2=size=64x64:rate=24';
-      execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', input, '-t', '2', '-c', codec, '-f', format, file]);
+      const audio = codec === 'aac' || codec === 'flac';
+      const input = audio ? 'anullsrc=r=8000:cl=mono' : 'testsrc2=size=64x64:rate=24';
+      execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', input, ...options, '-t', '2',
+        audio ? '-c:a' : '-c:v', codec, '-f', format, file]);
       return readFile(file);
     };
     const damaged = Buffer.from(VALID_MP4_BUFFER);
@@ -89,12 +91,13 @@ for (const engine of ['tela', 'sglang'] as const) {
     const firstMember = gzipSync(clip);
     const entire = Buffer.concat([firstMember, gzipSync(movie.subarray(cut))]);
     const audioOnly = await encode('mp4', 'aac');
-    let sample = damaged;
+    let sample: Buffer = damaged;
     // An empty MP4 free box distinguishes the two clips without changing the frames.
     const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
     const invalidDownloads = new Map([
       ['/truncated', VALID_MP4_BUFFER.subarray(0, 32)],
       ['/wav', VALID_WAV_BUFFER],
+      ['/audio.ogg', await encode('ogg', 'flac')],
       ['/utf16', Buffer.from('{"error":"private-detail"}', 'utf16le')],
       ['/ansi', Buffer.from('\x1b[31mrender failed\x1b[0m')],
     ]);
@@ -226,8 +229,58 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.equal(await readFile(second, 'utf8'), 'second take');
     }
 
-    for (const [format, codec] of [['ogg', 'libtheora'], ['avi', 'mpeg4'], ['mpegts', 'mpeg2video']]) {
-      sample = await encode(format, codec);
+    const audioFirst = await encode('ogg', 'libvpx', [
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=1.5', '-map', '1:a', '-map', '0:v', '-c:a', 'flac',
+    ]);
+    const firstPacket = 27 + audioFirst[26];
+    assert.equal(audioFirst.toString('latin1', firstPacket, firstPacket + 5), '\x7fFLAC');
+    // Drop the last video page. Audio has ended, but only part of the video can play.
+    const prefix = audioFirst.subarray(0, audioFirst.lastIndexOf('OggS'));
+    const lastPage = prefix.lastIndexOf('OggS');
+    assert.ok(prefix[lastPage + 5] & 4);
+    assert.equal(prefix.readUInt32LE(lastPage + 14), audioFirst.readUInt32LE(14));
+    const frames = Number(execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
+      '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', 'pipe:0'], { input: prefix }));
+    assert.ok(frames > 0 && frames < 48);
+    // Remove the last interior video page, keeping both end markers and the first keyframe.
+    const videoSerial = audioFirst.readUInt32LE(prefix.length + 14);
+    let next = prefix.length;
+    let page = lastPage;
+    while (prefix.readUInt32LE(page + 14) !== videoSerial) {
+      next = page;
+      page = prefix.lastIndexOf('OggS', page - 1);
+      assert.ok(page > 0);
+    }
+    assert.ok(prefix.readUInt32LE(page + 18) > 2);
+    const missingPage = Buffer.concat([prefix.subarray(0, page), audioFirst.subarray(next)]);
+    const rejectSecondClip = async (incomplete: Buffer) => {
+      sample = incomplete;
+      result = { outputs: ['/valid.mp4', '/sample'] };
+      calls.length = 0;
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(calls, ['POST /v1/videos', 'GET /valid.mp4', 'GET /sample']);
+      assert.equal(await readFile(target, 'utf8'), 'first take');
+      assert.equal(await readFile(second, 'utf8'), 'second take');
+    };
+    try {
+      for (const probe of [ffprobe, undefined]) {
+        Object.assign(tools, { ffprobe: probe });
+        await rejectSecondClip(prefix);
+        await rejectSecondClip(missingPage);
+      }
+    } finally {
+      Object.assign(tools, { ffprobe });
+    }
+    const m2ts = await encode('mpegts', 'mpeg2video', ['-mpegts_m2ts_mode', '1']);
+    const program = await encode('mpeg', 'mpeg2video');
+    const annexB = await encode('h264', 'libx264');
+    for (const incomplete of [audioFirst.subarray(0, -1), m2ts.subarray(0, -1), program.subarray(0, -1), annexB.subarray(0, 32)]) {
+      await rejectSecondClip(incomplete);
+    }
+
+    for (const clip of [audioFirst, m2ts, program, annexB,
+      await encode('ogg', 'libvpx'), await encode('avi', 'mpeg4'), await encode('mpegts', 'mpeg2video')]) {
+      sample = clip;
       result = { video_url: '/sample' };
       calls.length = 0;
       await run();

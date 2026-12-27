@@ -242,10 +242,13 @@ function hasReportedError(value: unknown) {
   return Boolean(value);
 }
 
-function isJsonScalar(buffer: Buffer) {
-  if (buffer.length > 512) return false;
-  const text = buffer.toString('utf8').trim();
-  return /^(?:true|false|null|".*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(text);
+// An error page can have any label, and even the MIME type of the clip. Every video
+// container has control bytes in its header, such as sizes and version numbers. Text
+// has none, except for the zero next to each Latin character in UTF-16.
+function isText(buffer: Buffer) {
+  const prefix = buffer.toString('latin1', 0, 512);
+  return /^(?:\xff\xfe|\xfe\xff)/.test(prefix) || /^[^\x00-\x08\x0b\x0e-\x1f\x7f]+$/.test(prefix)
+    || /^(?:[\t\n\r -~\xa0-\xff]\0)+$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+$/.test(prefix);
 }
 
 function isMetadata(value: unknown) {
@@ -401,11 +404,11 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
-      // A file extension or video header must not turn a standalone JSON value into a clip.
-      const scalar = !image && isJsonScalar(buffer);
-      const mimeType = scalar ? undefined : matchingComfyMime(buffer, header, filename, image);
+      const videoLabel = !image && (declaresVideo(item) || outputLabel(header?.split(';')[0].trim().toLowerCase(), false));
+      const failedClip = videoLabel && isText(buffer);
+      const mimeType = failedClip ? undefined : matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
-      if (!image) {
+      if (!image && !failedClip) {
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
@@ -418,14 +421,16 @@ export async function collectComfyOutputs(
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image);
-      if (!scalar && !declared && matchingComfyMime(buffer, header, filename, !image)) continue;
+      // A complete binary container we cannot import (for example, MKV) is still skippable.
+      if (!failedClip && !declared && ((videoLabel && buffer.length) || matchingComfyMime(buffer, header, filename, !image))) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
       if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
-      // Untyped placeholder nodes can precede the first clip. Explicit outputs and
-      // previews, or a broken entry after a clip, must keep their batch position.
-      if (!image && checkSlot && (scalar || outputs.length || item.type === 'output' || item.type === 'temp')) missingOutput ??= error;
+      // Empty leading placeholders do not occupy a slot. A text error for a declared
+      // video does, even if history omits the type or marks it null.
+      const videoSlot = !image && checkSlot && (outputs.length || (buffer.length && item.type));
+      if (failedClip || videoSlot) missingOutput ??= error;
     }
     if (outputs.length) {
       // The saver numbers files by position. Never compact a partially downloaded batch.

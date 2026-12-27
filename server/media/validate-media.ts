@@ -4,6 +4,8 @@ import { FileCache } from '../file-cache.ts';
 import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { open, stat } from 'node:fs/promises';
 import { withMediaBuffer } from './media-buffer.ts';
+import { hasLocalMpegHeader, hasValidMpegTsHeader, truncatedProgramPacket } from './mpeg-headers.ts';
+import { completeOggPage, truncatedOggStreams } from './ogg-pages.ts';
 import path from 'node:path';
 import {
   collectCanvasMediaRefs,
@@ -368,15 +370,6 @@ async function detectIsoBmffContainer(
   return AUDIO_MAJOR_BRAND_RE.test(brand) ? 'audio' : 'video';
 }
 
-function completeOggPage(tail: Buffer): boolean {
-  const last = tail.lastIndexOf('OggS');
-  if (last < 0 || last + 27 > tail.length || !(tail[last + 5]! & 4)) return false;
-  const payload = last + 27 + tail[last + 26]!;
-  let end = payload;
-  for (const length of tail.subarray(last + 27, payload)) end += length;
-  return end === tail.length;
-}
-
 function truncatedEbmlSegment(header: Buffer, size: number): boolean {
   const readSize = (offset: number) => {
     const first = header[offset];
@@ -429,7 +422,7 @@ function truncatedMp3(header: Buffer, size: number, tail: Buffer): boolean {
   return Boolean(flags & 2) && (bytes + 4 > header.length || header.readUInt32BE(bytes) > size);
 }
 
-async function inspectContainer(filePath: string, size: number, kind: MediaInputKind, signal?: AbortSignal) {
+async function inspectContainer(filePath: string, size: number, kind: MediaInputKind, signal?: AbortSignal, videoOutput = false) {
   const handle = await open(filePath, 'r');
   try {
     const readAt = (position: number) => readMediaWindow(handle, size, position);
@@ -456,7 +449,7 @@ async function inspectContainer(filePath: string, size: number, kind: MediaInput
         const frame = offset + 52 <= header.length ? header.subarray(offset) : await readAt(offset);
         if (truncatedMp3(frame, size - offset, tail)) return null;
       }
-      if (magic === 'OggS' && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
+      if (magic === 'OggS' && !videoOutput && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
       if (magic === '\x89PNG' && !tail.includes('IEND\xaeB\x60\x82', 0, 'latin1')) return null;
       if (magic === 'GIF8' && tail.at(-1) !== 0x3b) return null;
       if (jpeg && !await hasCompleteJpeg(readAt, size, signal)) return null;
@@ -521,13 +514,6 @@ function hasValidFlvHeader(buf: Buffer, totalSize: number): boolean {
   const dataOffset = buf.readUInt32BE(5);
   if (dataOffset < 9) return false;
   return totalSize > dataOffset + 15;
-}
-
-function hasValidMpegTsHeader(buf: Buffer, totalSize: number): boolean {
-  if (totalSize < 376 || buf.length < 189) return false;
-  if (buf[0] !== 0x47 || buf[188] !== 0x47) return false;
-  if (buf.length >= 377) return buf[376] === 0x47;
-  return true;
 }
 
 function hasValidWavHeader(buf: Buffer, totalSize: number): boolean {
@@ -654,6 +640,7 @@ function validateFallbackBuffer(
   totalSize: number,
   kind: MediaInputKind,
   iso?: MediaInputKind,
+  videoOutput = false,
 ): MediaFileValidationResult {
   if (totalSize === 0 || buf.length === 0) {
     return { ok: false, kind, reason: 'empty', sizeBytes: 0, detail: 'File is empty (0 bytes)' };
@@ -672,6 +659,8 @@ function validateFallbackBuffer(
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is a static image, not a video' };
     }
     const ogg = detectOggContainer(buf, totalSize);
+    // An Ogg's first stream can be audio. Generated clips must still decode a video stream.
+    if (videoOutput && (ogg === 'audio' || hasLocalMpegHeader(buf, totalSize))) return { ok: true, kind, sizeBytes: totalSize };
     if (ogg === 'audio') {
       return { ok: false, kind, reason: 'wrong_kind', sizeBytes: totalSize, detail: 'File is audio-only Ogg, not a video' };
     }
@@ -759,7 +748,7 @@ async function inspectMediaFile(
   const requireProbe = purpose === 'template';
   let container;
   try {
-    container = await inspectContainer(absPath, info.size, kind, signal);
+    container = await inspectContainer(absPath, info.size, kind, signal, purpose === 'video-output');
   } catch (error) {
     if (isAbortError(error, signal)) throw error;
     return { ok: false, kind, reason: 'unreadable', sizeBytes: info.size, detail: 'Cannot read media file' };
@@ -772,7 +761,7 @@ async function inspectMediaFile(
 
   // Reject manifests before restricted probes. Long JPEG metadata may push dimensions past the header.
   const headerCheck = (!ffprobe || (formats && !container.iso)) &&
-    validateFallbackBuffer(container.header, info.size, kind, container.iso);
+    validateFallbackBuffer(container.header, info.size, kind, container.iso, purpose === 'video-output');
   if ((requireProbe && !ffprobe) || (headerCheck && !headerCheck.ok &&
       !(kind === 'image' && await probeImageFileDimensions(absPath)))) {
     if (headerCheck && !formats) return headerCheck;
@@ -947,8 +936,12 @@ async function validateMediaBuffer(
 }
 
 // Only generated clips get extra demuxers. Probing and decoding remain file-only.
-export function inspectLocalVideoOutput(buffer: Buffer, binaries: { ffmpeg: string; ffprobe?: string }, signal?: AbortSignal) {
-  const formats = remakeFormats.video + ',ogg,avi,mpegts,flv';
+export async function inspectLocalVideoOutput(buffer: Buffer, binaries: { ffmpeg: string; ffprobe?: string }, signal?: AbortSignal): Promise<MediaFileValidationResult> {
+  signal?.throwIfAborted();
+  if (truncatedProgramPacket(buffer) || truncatedOggStreams(buffer)) {
+    return { ok: false, kind: 'video', reason: 'corrupt', sizeBytes: buffer.length };
+  }
+  const formats = remakeFormats.video + ',ogg,avi,mpegts,mpeg,h264,flv';
   return withMediaBuffer(buffer, 'video', file =>
     inspectMediaFile(file, 'video', { size: buffer.length }, signal, binaries, formats, 'video-output'));
 }

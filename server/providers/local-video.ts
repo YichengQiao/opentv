@@ -62,6 +62,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  deferCleanup?: (cleanup: () => Promise<void>) => void;
   mode?: string;
   beforeDispatch?: () => Promise<void>;
   baseUrl?: string;
@@ -750,12 +751,7 @@ export async function generateLocalVideo(
   if (engine === 'sglang') return generateViaSglangVideo(opts);
   if (engine === 'tela') {
     const { width, height } = computeDimensions(opts.aspectRatio, opts.resolution, 32);
-    return generateViaTelaVideo({
-      ...opts,
-      width,
-      height,
-      resolveMedia: resolveInputMedia,
-    });
+    return generateViaTelaVideo({ ...opts, width, height, resolveMedia: resolveInputMedia });
   }
 
   // ComfyUI / FreeVideo adapter
