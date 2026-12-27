@@ -66,27 +66,46 @@ function frameSlot(value: string, node: string) {
   return filename;
 }
 
-const stringNodes = new Set(['PrimitiveString', 'PrimitiveStringMultiline']);
+const stringNodes = new Set(['PrimitiveString', 'PrimitiveStringMultiline', 'StringConcatenate']);
 
-function frameLiteral(graph: Graph, value: unknown) {
-  if (!Array.isArray(value)) return isRecord(value) ? value.__value__ : value;
-  // A bare array is a link. Only the standard string nodes return their
-  // value unchanged on output zero. Don't evaluate arbitrary graph nodes.
-  const seen = new Set<string>();
-  while (Array.isArray(value)) {
+function frameLiterals(graph: Graph) {
+  // Only follow output zero of known string nodes. An in-progress lookup
+  // resolves to undefined on a cycle, and shared inputs are read once.
+  const cache = new Map<string, string | undefined>();
+  function read(value: unknown, depth = 0): string | undefined {
+    if (!Array.isArray(value)) {
+      const literal = isRecord(value) ? value.__value__ : value;
+      if (typeof literal !== 'string') return;
+      // Binding happens before concatenation. Two fragments that only form a
+      // placeholder after joining will never receive an upload name.
+      return literal.replace(/\{\{[A-Z0-9_]+\}\}|[{}]/g, part => part.length === 1 ? '_' : part);
+    }
     const [id, output] = value;
-    if (value.length !== 2 || typeof id !== 'string' || output !== 0 || seen.has(id)) return;
-    const source = graph[id];
-    if (!source || !stringNodes.has(source.class_type)) return;
-    seen.add(id);
-    value = source.inputs.value;
+    if (value.length !== 2 || typeof id !== 'string' || output !== 0) return;
+    if (cache.has(id)) return cache.get(id);
+    const node = graph[id];
+    if (!node || !stringNodes.has(node.class_type) || depth >= 256) return;
+    cache.set(id, undefined);
+    const { inputs } = node;
+    let result: string | undefined;
+    if (node.class_type === 'StringConcatenate') {
+      const a = read(inputs.string_a, depth + 1);
+      const b = read(inputs.string_b, depth + 1);
+      const delimiter = read(inputs.delimiter, depth + 1);
+      // Repeatedly joining a node with itself can expand a tiny graph exponentially.
+      if (a !== undefined && b !== undefined && delimiter !== undefined && a.length + b.length + delimiter.length <= 32768) {
+        result = a + delimiter + b;
+      }
+    } else result = read(inputs.value, depth + 1);
+    cache.set(id, result);
+    return result;
   }
-  const literal = isRecord(value) ? value.__value__ : value;
-  return typeof literal === 'string' ? literal : undefined;
+  return (value: unknown) => Array.isArray(value) ? read(value) : isRecord(value) ? value.__value__ : value;
 }
 
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
+  const frameLiteral = frameLiterals(graph);
   for (const { class_type, inputs } of Object.values(graph)) {
     // A string only counts at its destination, under that loader's path rules.
     if (stringNodes.has(class_type)) continue;
@@ -94,7 +113,7 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
     if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
       if (!isFrameField(key, class_type)) continue;
-      const literal = frameLiteral(graph, value);
+      const literal = frameLiteral(value);
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
