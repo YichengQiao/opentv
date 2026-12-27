@@ -1,6 +1,7 @@
 import { constants, type Stats } from 'node:fs';
 import { access, readlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { runCommand } from '../child-processes.ts';
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
@@ -74,13 +75,18 @@ async function resolveTarget(savedPath: string) {
   }
 }
 
-async function preserveAccess(handle: FileHandle, original: Stats) {
+async function preserveAccess(handle: FileHandle, original: Stats, source: string, staged: string) {
   const mode = original.mode & 0o777;
   if (process.platform === 'win32') return handle.chmod(mode);
   const sameOwner = (s: Stats) => s.uid === original.uid && s.gid === original.gid;
   if (!sameOwner(await handle.stat())) await handle.chown(original.uid, original.gid);
-  // Apply permissions after chown and independently of the creation umask.
-  await handle.chmod(mode);
+  // chmod alone can reproduce the ACL mask while dropping named collaborators.
+  // Copy access permissions without copying the old video over the new bytes.
+  if (process.platform === 'linux') {
+    await runCommand('/bin/cp', ['--attributes-only', '--preserve=mode', '--', source, staged], { timeout: 10_000 });
+  } else {
+    await handle.chmod(mode);
+  }
   const saved = await handle.stat();
   if (!sameOwner(saved) || (saved.mode & 0o777) !== mode) {
     throw Object.assign(new Error('Cannot preserve video file access.'), { code: 'EACCES' });
@@ -113,7 +119,7 @@ async function publish(outputs: Destination[]) {
         await copyFile(target, backup, constants.COPYFILE_FICLONE);
         const original = await open(backup, 'r');
         try {
-          await preserveAccess(original, previous);
+          await preserveAccess(original, previous, target, backup);
         } finally {
           await original.close();
         }
@@ -121,7 +127,7 @@ async function publish(outputs: Destination[]) {
       const handle = await open(next, 'wx');
       try {
         await handle.writeFile(output.buffer);
-        if (previous) await preserveAccess(handle, previous);
+        if (previous) await preserveAccess(handle, previous, target, next);
       } finally {
         await handle.close();
       }

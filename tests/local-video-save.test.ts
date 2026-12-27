@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs, { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -183,6 +184,39 @@ test('shared videos retain their owner, group and permissions after rollback and
   await saveLocalVideo(result, first);
   assert.deepEqual(await readFile(first), clips[0]);
   await checkAccess();
+});
+
+test('an explicit collaborator ACL survives both rollback and successful replacement', {
+  skip: process.platform !== 'linux' && 'Linux access ACLs',
+}, async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared clips-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  const collaborator = (await fs.stat(first)).uid === 65432 ? '65431' : '65432';
+  const setup = spawnSync('setfacl', ['-m', 'u:' + collaborator + ':rw', first], { encoding: 'utf8' });
+  if ((setup.error as NodeJS.ErrnoException)?.code === 'ENOENT' || /not supported/i.test(setup.stderr)) {
+    return t.skip('requires setfacl and an ACL-capable filesystem');
+  }
+  assert.equal(setup.status, 0, setup.stderr);
+  const acl = () => execFileSync('getfacl', ['-cpn', first], { encoding: 'utf8' });
+  const original = acl();
+  assert.ok(original.includes('user:' + collaborator + ':rw-'));
+  const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) {
+      assert.deepEqual(await readFile(first), clips[0]);
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const result = { modelId: 'local-h3', providerId: 'local', outputs: clips.map(buffer => ({ buffer, mimeType: 'video/mp4' })) };
+  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  assert.equal(await readFile(first, 'utf8'), 'original');
+  assert.equal(acl(), original);
+  fault.mock.restore();
+  await saveLocalVideo(result, first);
+  assert.deepEqual(await readFile(first), clips[0]);
+  assert.equal(acl(), original);
 });
 
 test('a later publish failure restores existing videos and retries a locked new clip on Windows', async t => {
