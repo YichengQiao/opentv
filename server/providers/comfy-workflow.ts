@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { win32 } from 'node:path';
 import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
 import type { LocalVideoGenerationOptions } from './local-video.ts';
 
@@ -44,6 +45,17 @@ function isFrameField(key: string, node: string) {
   return /^(?:frames?|(?:frame)?images?)(?:paths?|list|files?|names?)?$/.test(input);
 }
 
+function frameSlot(value: string) {
+  const path = value.replace(/ \[input\]$/, '');
+  // The engine may run on another OS. win32 recognizes both drive paths and
+  // slash-rooted paths. Inspect the final component without resolving '..'.
+  if (win32.isAbsolute(path)) {
+    const parts = path.split(/[\\/]/);
+    return parts.includes('..') ? '' : parts.at(-1)!;
+  }
+  return path.replace(/^(?:\.[\\/]+)+/, '');
+}
+
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
   for (const { class_type, inputs } of Object.values(graph)) {
@@ -56,7 +68,7 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
-        for (const item of items) slots.add(item.replace(/^(?:\.[\\/]+)+/, '').replace(/ \[input\]$/, ''));
+        for (const item of items) slots.add(frameSlot(item));
       }
     }
   }

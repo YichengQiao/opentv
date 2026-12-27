@@ -529,9 +529,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       new Map([[node.id, { mode, videoInputs: { image, lastImage, referenceImages } }]]), true);
     const generate = () => adapter.generateVideo({ model, mode, providerId: id, prompt: 'shot',
       firstFramePath: image, lastFramePath: lastImage, referenceImagePaths: referenceImages });
-    const graph = (start: unknown, end: string) => JSON.stringify({
-      1: { class_type: 'LoadImage', inputs: { image: start } },
-      2: { class_type: 'LoadImage', inputs: { image: end } },
+    const graph = (start: unknown, end: string, loader = 'LoadImage') => JSON.stringify({
+      1: { class_type: loader, inputs: { image: start } },
+      2: { class_type: loader, inputs: { image: end } },
       3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
         description: '{{FIRST_FRAME}}', image: ['{{LAST_FRAME}}', 0] } },
       4: { class_type: 'SaveVideo', inputs: { filename: '{{FIRST_FRAME}}' } },
@@ -553,7 +553,20 @@ for (const engine of ['comfyui', 'freevideo']) {
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{REF_IMAGE_2}}'));
     await assert.rejects(check(), /LAST_FRAME/);
     await assert.rejects(generate(), /LAST_FRAME/);
+    const folder = dir + '/input folder/';
+    for (const invalid of [folder + '../{{FIRST_FRAME}}', folder + 'old-{{FIRST_FRAME}}', 'text ' + folder + '{{FIRST_FRAME}}']) {
+      await writeFile(file, graph(invalid, '{{LAST_FRAME}}', 'VHS_LoadImagePath'));
+      await assert.rejects(check(), /FIRST_FRAME/);
+      await assert.rejects(generate(), /FIRST_FRAME/);
+    }
     assert.deepEqual(requests, []);
+    await writeFile(file, graph(folder + '{{FIRST_FRAME}}', folder + '{{LAST_FRAME}}', 'VHS_LoadImagePath'));
+    await check();
+    await generate();
+    assert.deepEqual(uploads.splice(0), [first, last]);
+    const paths = prompts.shift() as Record<string, { inputs: { image: string } }>;
+    assert.equal(paths['1'].inputs.image, folder + 'inputs/start "{{LAST_FRAME}}".png');
+    assert.equal(paths['2'].inputs.image, folder + 'inputs/ref (1).png');
     for (const [prefix, suffix] of [
       ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],
       ['.//', ' [input]'], ['.\\\\.//', ''], ['.//.\\/', ' [input]'],
