@@ -352,9 +352,23 @@ function isTransferFailure(line: string) {
   const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror):\s*/i, '');
   if (/^(?:client|server) error\s+(['"])[45]\d\d\b.*\1\s+for url\b/i.test(message)) return true;
   if (/^[45]\d\d,\s*message\s*=.*,\s*url\s*=/i.test(message)) return true;
-  const heading = message.split(':', 1)[0].trim().replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/i, '');
-  if (/^(?:(?:read|write|connect|getaddrinfo) )?(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN)$/i.test(heading)) return true;
-  if (/^socket hang up$/i.test(heading)) return true;
+  // Node includes the remote endpoint and sometimes the local bind address.
+  // Match one endpoint before splitting on colons so IPv6 survives and
+  // prompts such as "connect ECONNREFUSED on a monitor" remain ordinary text.
+  const detail = message.replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/i, '');
+  const network = detail.replace(/^(?:read|write|connect|getaddrinfo) /i, '');
+  const code = network.split(/[ :]/, 1)[0];
+  if (/^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNABORTED)$/i.test(code)) {
+    const suffix = network.slice(code.length);
+    if (!suffix || suffix.startsWith(':') || /^ [\w.:%[\]-]+(?: - Local \([^)]+\))?$/i.test(suffix)) return true;
+  }
+  // urllib3 can wrap IncompleteRead in a tuple. HTTP clients can also
+  // return a short body diagnostic without an HTTP error status.
+  if (/^(?:\(['"])?(?:connection broken:\s*)?IncompleteRead\(\d+ bytes read\b/i.test(detail)) return true;
+  if (/^peer closed connection without sending complete message body\b/i.test(detail)) return true;
+  const heading = detail.split(':', 1)[0].trim();
+  if (/^(?:socket hang up|socket closed unexpectedly|other side closed|premature close|unexpected eof|aborted)$/i.test(heading)) return true;
+  if (/^(?:incomplete (?:response(?: body)?|chunked read|read|download|transfer)|response (?:ended prematurely|body length mismatch|incomplete)|connection broken)$/i.test(heading)) return true;
   const transfer = /^(?:connection|request|fetch|download|transfer|network|socket) (?:was )?(.+)$/i.exec(heading);
   return !!transfer && /^(?:failed|failure|error|refused|reset(?: by peer)?|closed|aborted|cancell?ed|timed out|timeout|interrupted)$/i.test(transfer[1]);
 }
@@ -475,6 +489,34 @@ function isSettingId(text: string) {
   return !/^(?:missing|unavailable|invalid|denied|offline)$/i.test(label) && !isFailureHeading(label, true);
 }
 
+// FFmpeg -pix_fmts lists concrete formats, including hardware surfaces.
+// Keep formats that require an endian suffix separate. Arbitrary IDs like
+// "missing" or a plausible but malformed format cannot establish a sidecar.
+const pixelFormats = new Set(`
+  yuv410p yuv411p yuv420p yuv422p yuv440p yuv444p yuva420p yuva422p yuva444p
+  yuvj411p yuvj420p yuvj422p yuvj440p yuvj444p yuyv422 yvyu422 uyvy422 uyyvyy411
+  0bgr 0rgb abgr argb bgr0 bgr24 bgr4 bgr4_byte bgr8 bgra rgb0 rgb24 rgb4 rgb4_byte rgb8 rgba
+  gbrap gbrp gray monob monow nv12 nv16 nv21 nv24 nv42 pal8 ayuv uyva vuya vuyx vyu444 ya8
+  bayer_bggr8 bayer_gbrg8 bayer_grbg8 bayer_rggb8
+  amf cuda d3d11 d3d11va_vld d3d12 drm_prime dxva2_vld mediacodec mmal ohcodec opencl qsv
+  vaapi vdpau videotoolbox_vld vulkan xvmc
+`.trim().split(/\s+/));
+const endianPixelFormats = new Set(`
+  yuv420p9 yuv420p10 yuv420p12 yuv420p14 yuv420p16 yuv422p9 yuv422p10 yuv422p12 yuv422p14 yuv422p16
+  yuv440p10 yuv440p12 yuv444p9 yuv444p10 yuv444p10msb yuv444p12 yuv444p12msb yuv444p14 yuv444p16
+  yuva420p9 yuva420p10 yuva420p16 yuva422p9 yuva422p10 yuva422p12 yuva422p16 yuva444p9 yuva444p10 yuva444p12 yuva444p16
+  gbrap10 gbrap12 gbrap14 gbrap16 gbrap32 gbrapf16 gbrapf32 gbrp9 gbrp10 gbrp10msb gbrp12 gbrp12msb gbrp14 gbrp16 gbrpf16 gbrpf32
+  gray9 gray10 gray12 gray14 gray16 gray32 grayf16 grayf32 nv20 p010 p012 p016 p210 p212 p216 p410 p412 p416
+  bgr444 bgr48 bgr555 bgr565 bgra64 rgb444 rgb48 rgb555 rgb565 rgb96 rgba128 rgba64 rgbaf16 rgbaf32 rgbf16 rgbf32
+  v30x x2bgr10 x2rgb10 xv30 xv36 xv48 xyz12 y210 y212 y216 ya16 yaf16 yaf32 ayuv64
+  bayer_bggr16 bayer_gbrg16 bayer_grbg16 bayer_rggb16
+`.trim().split(/\s+/));
+
+function isPixelFormat(value: string) {
+  const format = value.toLowerCase();
+  return pixelFormats.has(format) || (/[bl]e$/.test(format) && endianPixelFormats.has(format.slice(0, -2)));
+}
+
 // Exporters often add a second label in parentheses. Check both parts
 // against the named setting so a free-form failure cannot pass as a suffix.
 function isDisplaySetting(name: string, text: string) {
@@ -508,13 +550,10 @@ function isDisplaySetting(name: string, text: string) {
   }
   if (detail === undefined && /^output[ _-]?format$/.test(name)) {
     // VHS combines the codec and container in one identifier, e.g. video/h264-mp4.
-    const format = value.replace(/^video\//i, '');
+    const format = value.replace(/^(?:video|image)\//i, '');
     return !format.includes('/') && isSettingId(format);
   }
-  if (detail === undefined && /^pixel[ _-]?format$/.test(name)) {
-    const planar = /^yuv[aj]?(?:420|422|444|440|411|410)p(?:(?:9|10|12|14|16)(?:le|be))?$/i;
-    return planar.test(value) || /^(?:(?:rgb|bgr)(?:24|48[bl]e|a)|argb|abgr|nv12|nv21|gray|p01[06][bl]e)$/i.test(value);
-  }
+  if (detail === undefined && /^pixel[ _-]?format$/.test(name)) return isPixelFormat(value);
   if (/^(?:video[ _-]?)?codec$/.test(name)) {
     return isSettingId(value) && (detail === undefined || isSettingId(detail));
   }
