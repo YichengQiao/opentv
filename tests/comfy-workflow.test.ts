@@ -535,13 +535,15 @@ for (const engine of ['comfyui', 'freevideo']) {
       3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
         description: '{{FIRST_FRAME}}', image: ['{{LAST_FRAME}}', 0] } },
       4: { class_type: 'SaveVideo', inputs: { filename: '{{FIRST_FRAME}}' } },
+      5: { class_type: 'SaveImage', inputs: { image_name: '{{FIRST_FRAME}}', image_path: '{{FIRST_FRAME}}',
+        frame_name: '{{FIRST_FRAME}}', image_file: '{{FIRST_FRAME}}' } },
     });
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
     await check();
     await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
     await assert.rejects(generate(), /LAST_FRAME/);
     await assert.rejects(check(), /LAST_FRAME/);
-    for (const invalid of ['old.png', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
+    for (const invalid of ['old.png', '../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
       await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
       await assert.rejects(check(), /FIRST_FRAME/);
       await assert.rejects(generate(), /FIRST_FRAME/);
@@ -550,13 +552,15 @@ for (const engine of ['comfyui', 'freevideo']) {
     await assert.rejects(check(), /LAST_FRAME/);
     await assert.rejects(generate(), /LAST_FRAME/);
     assert.deepEqual(requests, []);
-    for (const suffix of ['', ' [input]']) {
-      await writeFile(file, graph('./{{FIRST_FRAME}}' + suffix, '{{REF_IMAGE_1}}'));
+    for (const [prefix, suffix] of [
+      ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],
+    ]) {
+      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, '{{REF_IMAGE_1}}'));
       await check();
       await generate();
       assert.deepEqual(uploads.splice(0), [first, last]);
       const submitted = prompts.shift() as Record<string, { inputs: { image: string } }>;
-      assert.equal(submitted['1'].inputs.image, './inputs/start "{{LAST_FRAME}}".png' + suffix);
+      assert.equal(submitted['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png' + suffix);
       assert.equal(submitted['2'].inputs.image, 'inputs/ref (1).png');
     }
     for (const [start, end] of [['file_path', 'filename'], ['image_paths', 'imagePath']]) {

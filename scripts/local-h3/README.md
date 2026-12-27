@@ -44,7 +44,7 @@ To use the video node’s negative prompt in ComfyUI or FreeVideo, set the negat
 
 For **image-to-video** and **first/last-frame** shots, put each supplied frame in an image input such as `LoadImage.image`. Custom loaders can use fields such as `first_frame_image`, `last_frame_image`, `source_image`, `file_path`, `filename` or `imagePaths`. A numbered reference also works when it points to the same frame. A prompt or output filename alone cannot supply the frame.
 
-OpenTV preserves relative paths and input annotations such as `"image": "./{{FIRST_FRAME}} [input]"`. For a literal list, use `"frames": {"__value__": ["{{FIRST_FRAME}}", "{{LAST_FRAME}}"]}`. ComfyUI treats bare arrays as node links.
+OpenTV preserves leading dot segments with either slash direction and input annotations such as `"image": "./{{FIRST_FRAME}} [input]"`. For a literal list, use `"frames": {"__value__": ["{{FIRST_FRAME}}", "{{LAST_FRAME}}"]}`. ComfyUI treats bare arrays as node links.
 
 OpenTV checks the graph structure before uploading frames. If the file cannot be read or parsed, repair it and retry with the same MCP execution key. ComfyUI still validates the installed nodes and their inputs when the job is submitted.
 
