@@ -122,8 +122,71 @@ test('local saves follow filesystem path traversal and preserve link targets and
   assert.equal((await fs.stat(second)).mode & 0o777, 0o640);
 });
 
+test('a prepared relative link creates its missing target and survives rollback and retry', {
+  skip: process.platform === 'win32' && 'requires unprivileged symlinks',
+}, async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'prepared link-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const link = join(dir, 'take.mp4'), target = join(dir, 'shots', 'first.mp4');
+  await mkdir(join(dir, 'shots'));
+  await fs.symlink('shots/first.mp4', link);
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === join(dir, 'take-2.mp4')) {
+      assert.deepEqual(await readFile(link), clips[0]);
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, link)
+    .then(() => assert.fail('expected a failed publish'), (error: unknown) => error);
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.equal(await fs.readlink(link), 'shots/first.mp4');
+  await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+  fault.mock.restore();
+  const saved = await error.retrySave();
+  assert.equal(saved.outputs[0].savedPath, link);
+  assert.equal(await fs.readlink(link), 'shots/first.mp4');
+  assert.deepEqual(await readFile(target), clips[0]);
+  assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), clips[1]);
+});
+
+test('shared videos retain their owner, group and permissions after rollback and replacement', {
+  skip: process.platform === 'win32' && 'POSIX ownership',
+}, async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'shared takes-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  const { uid, gid } = await fs.stat(first);
+  const group = process.getgroups!().find(id => id !== gid) ?? gid;
+  await fs.chown(first, uid, group);
+  await fs.chmod(first, 0o664);
+  const checkAccess = async () => {
+    const current = await fs.stat(first);
+    assert.deepEqual([current.uid, current.gid, current.mode & 0o777], [uid, group, 0o664]);
+  };
+  const fault = t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) {
+      await checkAccess();
+      throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    }
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const result = { modelId: 'local-h3', providerId: 'local', outputs };
+  await assert.rejects(saveLocalVideo(result, first), { code: 'EIO' });
+  assert.equal(await readFile(first, 'utf8'), 'original');
+  await checkAccess();
+  fault.mock.restore();
+  await saveLocalVideo(result, first);
+  assert.deepEqual(await readFile(first), clips[0]);
+  await checkAccess();
+});
+
 test('a later publish failure restores existing videos and retries a locked new clip on Windows', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'local rollback-'));
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local rollback-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(file => join(dir, file));
   await writeFile(paths[0], 'first');
@@ -160,7 +223,7 @@ test('a later publish failure restores existing videos and retries a locked new 
 });
 
 test('rollback preserves a newer edit and retains the original if it cannot restore it', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'local edit-'));
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local edit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
   await writeFile(first, 'original');

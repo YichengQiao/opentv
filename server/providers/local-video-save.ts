@@ -1,5 +1,5 @@
 import { constants, type Stats } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, readlink, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
@@ -38,6 +38,7 @@ function guards(file: string, expected?: Stats) {
   return { assertLocked: assertActiveLibrary, beforeRename: async () => {
     const current = await existing(file);
     if (current?.dev !== expected?.dev || current?.ino !== expected?.ino ||
+        current?.uid !== expected?.uid || current?.gid !== expected?.gid || current?.mode !== expected?.mode ||
         current?.size !== expected?.size || current?.mtimeMs !== expected?.mtimeMs) {
       throw new Error('The video destination changed during the save.');
     }
@@ -46,11 +47,44 @@ function guards(file: string, expected?: Stats) {
 
 type Destination = { savedPath: string; buffer: Buffer; target: string };
 
+function filename(file: string) {
+  const name = path.basename(file);
+  if (!name || name === '.' || name === '..' || file.endsWith('/') || file.endsWith(path.sep)) {
+    throw Object.assign(new Error('Expected a video filename.'), { code: 'EINVAL' });
+  }
+  return name;
+}
+
 async function resolveTarget(savedPath: string) {
   // Let the filesystem traverse links before '..'. Normalizing first can select
   // an entirely different directory or silently drop a trailing separator.
-  const file = path.join(await realpath(path.dirname(savedPath)), path.basename(savedPath));
-  return (await existing(file))?.isSymbolicLink() ? realpath(file) : file;
+  const links = new Set<string>();
+  let current = savedPath;
+  for (;;) {
+    const dir = await realpath(path.dirname(current));
+    const file = path.join(dir, filename(current));
+    if (!(await existing(file))?.isSymbolicLink()) return file;
+    if (links.has(file) || links.size >= 40) {
+      throw Object.assign(new Error('Too many symbolic links in the video destination.'), { code: 'ELOOP' });
+    }
+    links.add(file);
+    // The link may be prepared before its target file exists.
+    const link = await readlink(file);
+    current = path.isAbsolute(link) ? link : dir + path.sep + link;
+  }
+}
+
+async function preserveAccess(handle: FileHandle, original: Stats) {
+  const mode = original.mode & 0o777;
+  if (process.platform === 'win32') return handle.chmod(mode);
+  const sameOwner = (s: Stats) => s.uid === original.uid && s.gid === original.gid;
+  if (!sameOwner(await handle.stat())) await handle.chown(original.uid, original.gid);
+  // Apply permissions after chown and independently of the creation umask.
+  await handle.chmod(mode);
+  const saved = await handle.stat();
+  if (!sameOwner(saved) || (saved.mode & 0o777) !== mode) {
+    throw Object.assign(new Error('Cannot preserve video file access.'), { code: 'EACCES' });
+  }
 }
 
 async function publish(outputs: Destination[]) {
@@ -75,12 +109,19 @@ async function publish(outputs: Destination[]) {
       if (previous) await access(target, constants.W_OK);
       // The final rename either succeeds or leaves its target untouched.
       const backup = previous && i < outputs.length - 1 ? path.join(stage, i + '.old') : undefined;
-      if (backup) await copyFile(target, backup, constants.COPYFILE_FICLONE);
+      if (backup && previous) {
+        await copyFile(target, backup, constants.COPYFILE_FICLONE);
+        const original = await open(backup, 'r');
+        try {
+          await preserveAccess(original, previous);
+        } finally {
+          await original.close();
+        }
+      }
       const handle = await open(next, 'wx');
       try {
         await handle.writeFile(output.buffer);
-        // Creation masks out group write bits under a typical umask.
-        if (previous) await handle.chmod(previous.mode & 0o777);
+        if (previous) await preserveAccess(handle, previous);
       } finally {
         await handle.close();
       }
@@ -135,10 +176,7 @@ export async function saveLocalVideo(result: MediaGenerationResult, target?: str
   }));
   async function write() {
     const first = outputs[0].savedPath;
-    const name = path.basename(first);
-    if (!name || name === '.' || name === '..' || first.endsWith('/') || first.endsWith(path.sep)) {
-      throw Object.assign(new Error('Expected a video filename.'), { code: 'EINVAL' });
-    }
+    filename(first);
     await mkdir(path.dirname(first), { recursive: true });
     const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
       ({ buffer, savedPath, target: await resolveTarget(savedPath) })));
