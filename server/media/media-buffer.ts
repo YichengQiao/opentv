@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from '../projects/project-files.ts';
 import os from 'node:os';
 import path from 'node:path';
 import type { MediaInputKind } from '../../shared/node-validation.ts';
