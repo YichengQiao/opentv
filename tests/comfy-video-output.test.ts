@@ -240,6 +240,22 @@ test('ambiguous generator choices do not hide a matching standard loader', async
   assert.deepEqual(graph[3].inputs.video, ['2', 0]);
 });
 
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' uses a text model input when the first dropdown excludes the requested alias', async t => {
+    const model = engine === 'comfyui' ? [['other']] : ['COMBO', { options: ['other'] }];
+    const optional = { first_frame: ['IMAGE'], last_frame: ['IMAGE'] };
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model }, optional } },
+      MiniMaxH3Generate: { output: ['VIDEO'], input: { required: { model: ['STRING'] }, optional } },
+    }, engine, '', [VALID_PNG_BUFFER, Buffer.from(VALID_PNG_BUFFER)]);
+    assert.equal(graph[3].class_type, 'MiniMaxH3Generate');
+    assert.equal(graph[3].inputs.model, 'local/minimax-h3-fl2va');
+    assert.deepEqual(graph[3].inputs.first_frame, ['1', 0]);
+    assert.deepEqual(graph[3].inputs.last_frame, ['2', 0]);
+  });
+}
+
 test('preserves the original alias fallback when no generator confirms the model', async t => {
   const graph = await submit(t, {
     FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: [['custom']] } } },

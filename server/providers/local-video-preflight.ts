@@ -116,7 +116,10 @@ function modelOptions(node: unknown, key: string) {
   const field = (record(required) && required[key]) || (record(optional) && optional[key]);
   if (!Array.isArray(field)) return;
   const choices = field[0] === 'COMBO' ? field[1]?.options : field[0];
-  if (Array.isArray(choices) && choices.every(value => typeof value === 'string' && value.trim())) return choices as string[];
+  if (field[0] === 'STRING') return { freeText: true };
+  if (Array.isArray(choices) && choices.every(value => typeof value === 'string' && value.trim())) {
+    return { choices: choices as string[] };
+  }
 }
 
 const imageSlots = ['first_frame', 'last_frame', 'reference_image'] as const;
@@ -176,9 +179,11 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       // Never switch to an unlisted dropdown value or guess a missing checkpoint.
       if (!candidate.listed && candidate.choices && (best || firstError)) continue;
       if (!candidate.listed && firstError?.code === 'local_video_engine_not_ready') continue;
-      // Prefer a confirmed checkpoint. Within the same tier, prefer explicit image slots, then catalog order.
+      // Prefer a confirmed checkpoint, then explicit image slots. On a tie, a text field
+      // can take the requested alias while a dropdown that omits it fails prompt validation.
       if (!best || (candidate.listed && !best.listed) ||
-        (candidate.listed === best.listed && candidate.inputsKnown && !best.inputsKnown)) best = candidate;
+        (candidate.listed === best.listed && candidate.inputsKnown && !best.inputsKnown) ||
+        (!best.listed && best.choices && candidate.freeText && candidate.inputsKnown === best.inputsKnown)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
       firstError ??= error;
@@ -207,10 +212,10 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');
   }
-  const choices = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
+  const { choices, freeText } = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name') ?? {};
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
   const checkpoint = (choices && resolveVideoModel(choices, model, true)) ?? fallback;
-  return { plan: { freeVideoNode, output, checkpoint }, choices, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
+  return { plan: { freeVideoNode, output, checkpoint }, choices, freeText, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
