@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, before, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { launchBrowser } from './helpers/browser.ts';
 import {
@@ -38,6 +38,7 @@ function resolveChromeBinary(): string | null {
 describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
   const previousEnv = process.env;
   const tempDirs: string[] = [];
+  let home: string;
 
   async function makeTempDir(prefix: string): Promise<string> {
     const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
@@ -48,7 +49,7 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
   before(async () => {
     // Native history without an owner belongs only to the local, signed-out user.
     // Never let a developer's Vela or shared OpenDesign login claim this fixture.
-    const home = await makeTempDir('opentv-7075-home-');
+    home = await makeTempDir('opentv-7075-home-');
     loadLocalEnvOnce(home);
     process.env = {
       ...previousEnv, HOME: home, USERPROFILE: home, LOCALAPPDATA: home,
@@ -56,6 +57,8 @@ describe('OPEND-7075: Canvas-Scoped Agent Sessions & Isolation', () => {
       OPENTV_TELEMETRY: '0', OPENTV_PI_AGENT: '0',
     };
   });
+
+  beforeEach(t => { if ('mock' in t) t.mock.method(os, 'homedir', () => home); });
 
   after(async () => {
     process.env = previousEnv;

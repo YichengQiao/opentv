@@ -26,6 +26,7 @@ const fixtures: Record<AgentId, [string, FileFormat, string]> = {
 
 test('all five adapters round trip over the local server and preserve independent edits', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'opentv agent integration-'));
+  t.mock.method(os, 'homedir', () => home);
   const bin = path.join(home, 'bin');
   const amr = path.join(home, '.amr');
   const originalEnv = process.env;

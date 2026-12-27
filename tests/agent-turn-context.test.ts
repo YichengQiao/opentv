@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
-import { tmpdir } from 'node:os';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { eventBus } from '../server/events.ts';
@@ -19,7 +19,9 @@ function node(id: string, type: CanvasNode['type']): CanvasNode {
 }
 
 test('Studio sends the selected shot, local graph and prior user request to native and Codex', async t => {
-  const home = await mkdtemp(path.join(tmpdir(), 'opentv-turn-'));
+  const home = await mkdtemp(path.join(os.tmpdir(), 'opentv-turn-'));
+  // Replacing process.env does not redirect the project library's native home lookup.
+  t.mock.method(os, 'homedir', () => home);
   const env = process.env;
   loadLocalEnvOnce(home);
   process.env = {
