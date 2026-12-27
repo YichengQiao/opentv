@@ -94,6 +94,7 @@ export async function readComfyHistoryEntry(response: Response, promptId: string
 }
 
 export interface ComfyHistoryOutputItem {
+  nodeId?: string;
   filename: string;
   subfolder?: string;
   type?: string;
@@ -113,7 +114,7 @@ export function extractComfyOutputs(
 
   const found: ComfyHistoryOutputItem[] = [];
   const seen = new Set<string>();
-  for (const nodeOut of Object.values(outputsObj)) {
+  for (const [nodeId, nodeOut] of Object.entries(outputsObj)) {
     if (!nodeOut || typeof nodeOut !== 'object') continue;
     for (const k of keys) {
       const list = nodeOut[k];
@@ -123,7 +124,7 @@ export function extractComfyOutputs(
         const key = `${item.type || 'output'}\0${item.subfolder || ''}\0${item.filename}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        found.push(item);
+        found.push({ ...item, nodeId });
       }
     }
   }

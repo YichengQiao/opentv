@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, preferFrameMovie, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, selectFrameOutputs, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
@@ -62,6 +62,7 @@ export interface LocalMediaOutput {
 }
 
 export interface LocalVideoGenerationOptions {
+  preferGif?: boolean;
   deferCleanup?: (cleanup: () => Promise<void>) => void;
   mode?: string;
   beforeDispatch?: () => Promise<void>;
@@ -428,14 +429,7 @@ async function buildComfyVideoWorkflow(opts: {
   return workflow;
 }
 
-async function runComfyPromptAndDownload(opts: {
-  baseUrl: string;
-  apiKey?: string;
-  workflow: Record<string, unknown>;
-  preferImages?: boolean;
-  signal?: AbortSignal;
-  onProgress?: (status: string) => void | Promise<void>;
-}): Promise<LocalGenerationResult> {
+async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<LocalGenerationResult> {
   const clientId = `opentv-${randomUUID()}`;
   await opts.onProgress?.('Submitting workflow to local server...');
 
@@ -493,6 +487,7 @@ async function runComfyPromptAndDownload(opts: {
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
+  const sources = new Map<string, string>();
   const outputs = await collectComfyOutputs(outputItems, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
       filename: item.filename,
@@ -500,6 +495,7 @@ async function runComfyPromptAndDownload(opts: {
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
+    if (opts.frameOutputs && item.nodeId) sources.set(sourceUrl, item.nodeId);
     const viewRes = await fetch(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
@@ -512,8 +508,9 @@ async function runComfyPromptAndDownload(opts: {
     const header = viewRes.headers.get('content-type');
     return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl };
   });
+  const selected = opts.frameOutputs ? selectFrameOutputs(outputs, opts.frameOutputs, sources, !!opts.preferGif) : outputs;
   await opts.onProgress?.('Local generation complete');
-  return { outputs, predictionId: promptId };
+  return { outputs: selected, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
@@ -803,10 +800,10 @@ export async function generateLocalVideo(
     firstFrameName, lastFrameName, refImageNames,
   });
 
-  const result = await runComfyPromptAndDownload({
+  return runComfyPromptAndDownload({
     baseUrl, apiKey: opts.apiKey, workflow, signal: opts.signal, onProgress: opts.onProgress,
+    frameOutputs: custom?.frameOutputs, preferGif: opts.preferGif,
   });
-  return custom && !referenceMode && (opts.image || opts.lastImage) ? preferFrameMovie(result) : result;
 }
 
 export async function prepareLocalImageWorkflow(

@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
+import { prepareComfyVideoWorkflow } from '../server/providers/comfy-workflow.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+
+const sources = {
+  first: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+  last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+  pair: { class_type: 'ImageBatch', inputs: { image1: ['first', 0], image2: ['last', 0] } },
+};
+const movie = (id: string) => ({ class_type: 'VHS_VideoCombine', inputs: { images: [id, 0], format: 'video/h264-mp4' } });
+const animation = (id: string) => ({ class_type: 'SaveAnimatedGIF', inputs: { images: [id, 0] } });
+
+async function fixture(t: TestContext, engine: string) {
+  const env = isolateLocalWorkflows(t);
+  const dir = await mkdtemp(join(tmpdir(), 'movie-outputs-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const image = join(dir, 'red.png'), lastImage = join(dir, 'blue.png');
+  await writeFile(image, makeValidPng(255, 0, 0, 16, 16));
+  await writeFile(lastImage, makeValidPng(0, 0, 255, 16, 16));
+  const service = new ProviderService(join(dir, 'config.json'));
+  const providerId = 'local-minimax-h3', model = 'local/minimax-h3-fl2va', mode = 'first-last-frame';
+  await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+    notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:8188' });
+  const adapter = createWorkflowProviderAdapter(service);
+  const check = () => adapter.validateMediaBindings([{
+    id: 'shot', type: 'video', position: { x: 0, y: 0 },
+    data: { label: 'Shot', nodeType: 'video', status: 'idle', model, mode, providerId },
+  }], undefined, new Map([['shot', { mode, videoInputs: { image, lastImage, referenceImages: [] } }]]), true);
+  const run = (name = 'take.mp4') => service.generateVideo({ providerId, requiredProviderId: providerId, model, mode,
+    prompt: 'shot', image, lastImage, saveToPath: join(dir, name) });
+  const graph = (nodes: object) => { env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({ ...sources, ...nodes }); };
+  return { graph, run, check, dir, image, lastImage };
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' selects only a movie with its own frame inputs and honors a GIF destination', async t => {
+    const { graph, check, run, dir, image, lastImage } = await fixture(t, engine);
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    const first = await readFile(image), last = await readFile(lastImage);
+    function encode(end: Buffer, gif = false) {
+      const format = gif ? ['-f', 'gif'] : ['-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4'];
+      return execFileSync(ffmpeg!, ['-v', 'error', '-f', 'image2pipe', '-framerate', '2', '-c:v', 'png',
+        '-i', 'pipe:0', ...format, 'pipe:1'], { input: Buffer.concat([first, end]) });
+    }
+    const gif = encode(last, true), stale = encode(first), correct = encode(last);
+    let fail = false, includeStale = true;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: ((init.body as FormData).get('image') as File).name });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: {
+        gif: { gifs: [{ filename: 'take.gif' }] },
+        ...(includeStale ? { stale: { videos: [{ filename: 'a.mp4' }] } } : {}),
+        good: { videos: [{ filename: 'b.mp4' }] },
+      } } });
+      assert.equal(pathname, '/view');
+      const name = searchParams.get('filename');
+      if (name === 'b.mp4' && fail) return new Response(null, { status: 502 });
+      return new Response(new Uint8Array(name === 'take.gif' ? gif : name === 'a.mp4' ? stale : correct));
+    });
+    graph({ gif: animation('pair'), stale: movie('first'), good: movie('pair') });
+    await check();
+    const saved = await run();
+    assert.deepEqual(await readFile(join(dir, 'take.mp4')), correct);
+    assert.deepEqual(saved.outputs.map(o => o.savedPath), [join(dir, 'take.mp4'), join(dir, 'take-2.gif')]);
+    assert.deepEqual(await readFile(join(dir, 'take-2.gif')), gif);
+    fail = true;
+    await writeFile(join(dir, 'take.mp4'), 'previous');
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.equal(await readFile(join(dir, 'take.mp4'), 'utf8'), 'previous');
+    fail = false;
+    includeStale = false;
+    graph({ gif: animation('pair'), good: movie('pair') });
+    await check();
+    const animationResult = await run('take.gif');
+    assert.deepEqual(animationResult.outputs.map(o => o.savedPath), [join(dir, 'take.gif'), join(dir, 'take-2.mp4')]);
+    assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
+    assert.deepEqual(await readFile(join(dir, 'take-2.mp4')), correct);
+  });
+
+  test(engine + ' checks compound links and literal frame lists on a custom exporter before upload', async t => {
+    const { graph, check, run } = await fixture(t, engine);
+    const prompts: unknown[] = [];
+    const request = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      switch (new URL(url).pathname) {
+        case '/upload/image': return Response.json({ name: ((init.body as FormData).get('image') as File).name });
+        case '/prompt':
+          prompts.push(JSON.parse(String(init.body)).prompt.save.inputs);
+          return Response.json({ prompt_id: 'job' });
+        case '/history/job': return Response.json({ job: { outputs: { save: { videos: [{ filename: 'clip.mp4' }] } } } });
+        case '/view': return new Response(new Uint8Array(VALID_MP4_BUFFER));
+        default: throw new Error('Unexpected route');
+      }
+    });
+    for (const inputs of [
+      { image_batch: ['pair', 0] },
+      { first_frame_image: ['first', 0], last_frame_image: ['last', 0] },
+      { frames: { __value__: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] } },
+      { first_frame_image: '{{FIRST_FRAME}}', last_frame_image: '{{LAST_FRAME}}' },
+      { image_batch: ['{{FIRST_FRAME}}', '{{LAST_FRAME}}'] },
+    ]) {
+      const save = { class_type: 'CustomMP4Saver', inputs };
+      const preview = { ...movie('first'), inputs: { ...movie('first').inputs, save_output: false } };
+      graph({ save, preview });
+      await check();
+      const before = request.mock.callCount();
+      graph({ save: JSON.parse(JSON.stringify(save).replace('{{LAST_FRAME}}', 'old.png')), preview,
+        last: { class_type: 'LoadImage', inputs: { image: 'old.png' } }, other: animation('pair') });
+      await assert.rejects(run(), /LAST_FRAME/);
+      await assert.rejects(check(), /LAST_FRAME/);
+      assert.equal(request.mock.callCount(), before);
+      graph({ save, preview });
+      await run();
+      assert.deepEqual(prompts.pop(), JSON.parse(JSON.stringify(inputs)
+        .replace('{{FIRST_FRAME}}', 'red.png').replace('{{LAST_FRAME}}', 'blue.png')));
+    }
+  });
+}
+
+test('separate movie branches cannot pool their frames and still savers do not outrank GIFs', async () => {
+  const check = (nodes: object) => prepareComfyVideoWorkflow(JSON.stringify({ ...sources, ...nodes }), 0, undefined,
+    { image: makeValidPng(), lastImage: makeValidPng(0, 0, 255) });
+  await assert.rejects(check({ a: movie('first'), b: movie('last') }), /LAST_FRAME/);
+  for (const class_type of ['SaveThumbnail', 'SaveJPG', 'CustomSaver']) {
+    const still = (id: string) => ({ class_type, inputs: { images: [id, 0] } });
+    await check({ still: still('first'), gif: animation('pair') });
+    await assert.rejects(check({ still: still('pair'), gif: animation('first') }), /LAST_FRAME/);
+  }
+});

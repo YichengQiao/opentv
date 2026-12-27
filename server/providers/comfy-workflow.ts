@@ -44,7 +44,7 @@ function isFrameField(key: string, node: string) {
   if (/^(?:file(?:name|path)s?|paths?)$/.test(field)) return !/save|export|output|writer|preview|combine/i.test(node);
   if (/^(?:start|end|refs?|references?)$/.test(field)) return true;
   const input = field.replace(/^(?:start|end|first|last|input|reference|ref|source|target|init)/, '');
-  return /^(?:frames?|(?:frame)?images?)(?:paths?|list|files?|names?)?$/.test(input);
+  return /^(?:frames?|(?:frame)?images?)(?:batch|paths?|list|files?|names?)?$/.test(input);
 }
 
 function frameSlot(value: string, node: string) {
@@ -129,83 +129,109 @@ function isTemporaryOutput(graph: Graph, value: unknown) {
   return (isRecord(value) ? value.__value__ : value) === false;
 }
 
-// Custom exporters can be the only saved movie alongside built-in previews.
-// Avoid treating an intermediate video generator or a still saver as an output.
-function isCustomMovieOutput(name: string, format: unknown) {
-  if (/preview/i.test(name)) return false;
-  if (typeof format === 'string' && /^(?:image|audio)\//i.test(format)) return false;
-  if (!/save|export|writer|output|sink|mux/i.test(name)) return false;
-  return /video|movie|mp4|webm|mkv/i.test(name) || !/image|audio|gif|webp|png|mask|text/i.test(name);
+// Each saver must supply its own frames. A separate preview or another movie
+// cannot satisfy a missing input, even if both are in the same history entry.
+const priorities = ['movie', 'custom', 'gif', 'temporaryMovie', 'temporaryGif', 'animation', 'other'] as const;
+type OutputKind = typeof priorities[number];
+export type ComfyPromptOptions = {
+  baseUrl: string;
+  apiKey?: string;
+  workflow: Record<string, unknown>;
+  preferImages?: boolean;
+  frameOutputs?: FrameOutputs;
+  preferGif?: boolean;
+  signal?: AbortSignal;
+  onProgress?: (status: string) => void | Promise<void>;
+};
+
+type FrameOutputs = {
+  primary: Set<string>;
+  checked: Map<string, boolean>;
+  requireMovie: boolean;
+};
+
+function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof frameLiterals>): OutputKind | undefined {
+  const { class_type: name, inputs } = node;
+  if (name === 'SaveVideo' || name === 'SaveWEBM') return 'movie';
+  if (name === 'SaveAnimatedGIF') return 'gif';
+  if (name === 'SaveAnimatedWEBP' || name === 'SaveAnimatedPNG') return 'animation';
+  const format = literal(inputs.format);
+  const temporary = isTemporaryOutput(graph, inputs.save_output);
+  if (name === 'VHS_VideoCombine') {
+    if (format === 'image/gif') return temporary ? 'temporaryGif' : 'gif';
+    if (typeof format === 'string' && format.startsWith('image/')) return 'animation';
+    return temporary ? 'temporaryMovie' : 'movie';
+  }
+  if (/preview/i.test(name) || !/save|export|writer|output|sink|mux/i.test(name)) return;
+  if (typeof format === 'string' && /^(?:image|audio)\//i.test(format)) return;
+  if (/video|movie|mp4|webm|mkv/i.test(name) || (typeof format === 'string' && /^video\//i.test(format))) {
+    return temporary ? 'temporaryMovie' : 'custom';
+  }
+  if (/image|audio|gif|webp|png|jpe?g|thumb|mask|text|still|poster|cover/i.test(name)) return;
+  // A generic saver with only an images input could just be a thumbnail.
+  if (!Object.keys(inputs).some(key => /video|movie|clip|frame|batch/i.test(key))) return 'other';
+  return temporary ? 'temporaryMovie' : 'custom';
 }
 
-// A loader used only by a preview cannot supply a frame to the saved movie.
-// Start from the media link, ignoring the output's filename and other settings.
-function videoDependencies(graph: Graph, literal: ReturnType<typeof frameLiterals>) {
-  const movies = new Set<ComfyNode>();
-  const customMovies = new Set<ComfyNode>();
-  const gifs = new Set<ComfyNode>();
-  const temporaryMovies = new Set<ComfyNode>();
-  const temporaryGifs = new Set<ComfyNode>();
-  const images = new Set<ComfyNode>();
-  function follow(nodes: Set<ComfyNode>, link: unknown) {
+function dependencies(graph: Graph, node: ComfyNode) {
+  const connected = new Set<ComfyNode>();
+  function follow(link: unknown) {
     if (!Array.isArray(link) || link.length !== 2) return;
     const [id, slot] = link;
-    if (typeof id === 'string' && Object.hasOwn(graph, id) && Number.isInteger(slot) && slot >= 0) {
-      nodes.add(graph[id]);
-    }
+    if (typeof id === 'string' && Object.hasOwn(graph, id) && Number.isInteger(slot) && slot >= 0) connected.add(graph[id]);
   }
-  for (const { class_type, inputs } of Object.values(graph)) {
-    if (class_type === 'SaveVideo') follow(movies, inputs.video ?? inputs.images);
-    else if (class_type === 'SaveWEBM') follow(movies, inputs.images);
-    else if (class_type === 'VHS_VideoCombine') {
-      const format = literal(inputs.format);
-      const temporary = isTemporaryOutput(graph, inputs.save_output);
-      if (format === 'image/gif') follow(temporary ? temporaryGifs : gifs, inputs.images);
-      else if (typeof format === 'string' && format.startsWith('image/')) follow(images, inputs.images);
-      else follow(temporary ? temporaryMovies : movies, inputs.images);
-    } else if (class_type === 'SaveAnimatedGIF') follow(gifs, inputs.images);
-    else if (class_type === 'SaveAnimatedWEBP' || class_type === 'SaveAnimatedPNG') follow(images, inputs.images);
-    else if (isCustomMovieOutput(class_type, literal(inputs.format)) && !isTemporaryOutput(graph, inputs.save_output)) {
-      // Trace media, never a filename or an unrelated control link.
-      for (const [key, value] of Object.entries(inputs)) {
-        if (/^(?:(?:input|source)[ _-]?)?(?:videos?|movies?|clips?|frames?|images?|batch|pixels)$/i.test(key)) {
-          follow(customMovies, value);
-        }
-      }
-    }
+  const { class_type: name, inputs } = node;
+  if (name === 'SaveVideo') follow(inputs.video ?? inputs.images);
+  else if (/^(?:SaveWEBM|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/.test(name)) follow(inputs.images);
+  else {
+    // Custom exporters also accept literal frame names and wrapped lists.
+    // Exclude output filenames and control links from their dependency graph.
+    const media = Object.entries(inputs).filter(([key]) => isFrameField(key, name) ||
+      /^(?:(?:input|source)[ _-]?)?(?:videos?|movies?|clips?|(?:image[ _-]?)?batch|pixels)$/i.test(key));
+    if (media.length) connected.add({ class_type: name, inputs: Object.fromEntries(media) });
   }
-  // The video collector accepts saved GIFs but skips WebP and PNG, falling
-  // back to temporary clips. Keep image-only graphs usable as a last resort.
-  const connected = [movies, customMovies, gifs, temporaryMovies, temporaryGifs].find(nodes => nodes.size) ?? images;
-  // Set iteration visits newly discovered nodes once, including in cyclic graphs.
-  for (const node of connected) {
-    for (const value of Object.values(node.inputs)) follow(connected, value);
-  }
-  // Custom output nodes may not expose a recognizable media link.
-  return connected.size ? connected : Object.values(graph);
+  // Set iteration visits newly discovered nodes once, including in cycles.
+  for (const current of connected) for (const value of Object.values(current.inputs)) follow(value);
+  return connected;
 }
 
-// Match the movie-first frame check when history starts with a GIF.
-// Keep every other file in history order, including any additional movies.
-export function preferFrameMovie(result: LocalGenerationResult) {
-  const { outputs } = result;
-  if (outputs[0]?.mimeType !== 'image/gif') return result;
-  const index = outputs.findIndex(output => output.mimeType.startsWith('video/'));
-  if (index < 1) return result;
-  return { ...result, outputs: [outputs[index], ...outputs.slice(0, index), ...outputs.slice(index + 1)] };
+function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs | undefined {
+  const literal = frameLiterals(graph);
+  const groups = new Map<OutputKind, Map<string, string | undefined>>();
+  const checked = new Map<string, boolean>();
+  for (const [id, node] of Object.entries(graph)) {
+    const kind = outputKind(graph, node, literal);
+    if (!kind) continue;
+    const nodes = dependencies(graph, node);
+    if (!nodes.size) continue;
+    const missing = missingFrame(nodes, literal, frames);
+    if (!groups.has(kind)) groups.set(kind, new Map());
+    groups.get(kind)!.set(id, missing);
+    checked.set(id, !missing);
+  }
+  const kind = priorities.find(key => groups.has(key));
+  const group = kind && groups.get(kind);
+  const primary = new Set(group && [...group.keys()].filter(id => checked.get(id)));
+  if (primary.size) {
+    return { primary, checked, requireMovie: kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' };
+  }
+  // With no known output, retain the graph-wide check for custom workflows.
+  const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
+  if (missing) throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs {{' + missing + '}} in a frame input.');
 }
 
-function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
+function missingFrame(nodes: Iterable<ComfyNode>, frameLiteral: ReturnType<typeof frameLiterals>,
+  { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
-  const frameLiteral = frameLiterals(graph);
-  for (const { class_type, inputs } of videoDependencies(graph, frameLiteral)) {
+  for (const { class_type, inputs } of nodes) {
     // A string only counts at its destination, under that loader's path rules.
     if (stringNodes.has(class_type)) continue;
     // These output nodes consume links, never uploaded filenames.
     if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveWEBM|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
       if (!isFrameField(key, class_type)) continue;
-      const literal = frameLiteral(value);
+      const list = /(?:frames|images|batch|list)$/i.test(key) && Array.isArray(value) && value.every(item => typeof item === 'string');
+      const literal = list ? value : frameLiteral(value);
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
@@ -217,8 +243,30 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
     if (!frame || slots.has('{{' + key + '}}')) continue;
     // The uploader reuses a frame for numbered references to the same file.
     if (referenceImages.some((ref, i) => ref === frame && slots.has('{{REF_IMAGE_' + (i + 1) + '}}'))) continue;
-    throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs {{' + key + '}} in a frame input.');
+    return key;
   }
+}
+
+// The download collector can skip a failed transfer. Match by history node,
+// never by the surviving file's position in the result array.
+export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
+  sources: Map<string, string>, preferGif: boolean) {
+  const { checked, primary, requireMovie } = selection;
+  // Some adapters return one result under a synthetic history key. Never
+  // infer identity from a single survivor of a multi-output download.
+  const single = checked.size === 1 && sources.size === 1 ? [...primary][0] : undefined;
+  const source = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? '';
+  // Keep ancillary files in history order, but discard known stale movies.
+  const files = outputs.filter(file => file.mimeType === 'image/gif' || checked.get(source(file)) !== false);
+  const index = files.findIndex(file => {
+    const id = source(file);
+    if (preferGif) return file.mimeType === 'image/gif' && checked.get(id);
+    return primary.has(id) && (!requireMovie || file.mimeType.startsWith('video/'));
+  });
+  if (index < 0) throw Object.assign(new Error('Local generation completed without a matching frame output'), {
+    code: 'LOCAL_OUTPUT_INVALID',
+  });
+  return [files[index], ...files.slice(0, index), ...files.slice(index + 1)];
 }
 
 function collectInputs(value: unknown, names: Set<string>) {
@@ -253,7 +301,7 @@ export async function prepareComfyVideoWorkflow(
     return;
   }
   const graph = await readGraph(spec, 'OPENTV_LOCAL_H3_WORKFLOW', numbers);
-  if (frames?.image || frames?.lastImage) checkFrameInputs(graph, frames);
+  const frameOutputs = frames?.image || frames?.lastImage ? checkFrameInputs(graph, frames) : undefined;
   // A shared graph may have an unused reference branch in frame or text mode.
   if (referenceCount > 0) {
     const names = new Set<string>();
@@ -264,11 +312,12 @@ export async function prepareComfyVideoWorkflow(
     }
   }
   // Keep the checked graph in memory until the server assigns the upload names.
-  return (vars: Record<string, string>, references: string[]) => {
+  const build = (vars: Record<string, string>, references: string[]) => {
     const inputs: Record<string, string> = { ...vars, REF_IMAGE_1: '' };
     for (const [i, name] of references.entries()) inputs['REF_IMAGE_' + (i + 1)] = name;
     return bind(graph, inputs) as Graph;
   };
+  return Object.assign(build, { frameOutputs });
 }
 
 export async function prepareComfyImageWorkflow(

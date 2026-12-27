@@ -3069,6 +3069,7 @@ export class ProviderService {
     if (provider.kind === 'local-video') {
       let cleanup: (() => Promise<void>) | undefined;
       const res = await generateLocalVideo({
+        preferGif: req.saveToPath?.toLowerCase().endsWith('.gif'),
         deferCleanup: req.saveToPath ? release => { cleanup = release; } : undefined,
         beforeDispatch: req.beforeDispatch,
         baseUrl: provider.baseUrl || DEFAULT_LOCAL_H3_URL,
