@@ -3,7 +3,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
-import { isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import { isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -315,7 +315,7 @@ function isMetadata(value: unknown) {
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
       'msg' in issue && typeof issue.msg === 'string')) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
-    if (isTransferCode(entry?.code) || isTransferCode(entry?.cause?.code)) return false;
+    if (isSerializedTransferFailure(entry) || isSerializedTransferFailure(entry?.cause)) return false;
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
@@ -366,7 +366,8 @@ function isFailureHeading(text: string, statusField = false) {
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   const heading = text.split(':', 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
-  const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
+  const separated = /^[45]\d\d\s*[-\u2013\u2014]\s*/.exec(message);
+  const reason = separated ? message.slice(separated[0].length) : message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
@@ -381,7 +382,11 @@ function isFailureHeading(text: string, statusField = false) {
     // Requests uses "404 Client Error: ... for url: ..." even for a
     // reason phrase absent from the standard HTTP status table.
     if (!reason || httpErrors.has(label) || /^(?:client|server|http) error$/.test(label)) return true;
-    if (/^- (?:missing|not found|file missing|access denied|failed|error)\b/.test(reason)) return true;
+    if (separated) {
+      // Match the complete diagnostic. "404 - Not Found on a sign" can be a prompt.
+      return /^(?:missing(?: file| output)?|file missing|access denied|failed|error)$/.test(label) ||
+        isDownloadFailure(reason) || isTransferFailure(reason);
+    }
   }
   if (/^error(?:$|[.!]|\s+-\s|\s+code(?:\s+\d+)?$)/.test(heading)) return true;
   if (message !== heading) {
@@ -518,8 +523,13 @@ function isDisplaySetting(name: string, text: string) {
   // field name and grammar paired so a diagnostic cannot fill a clip slot.
   if (name === 'pix_fmt') return detail === undefined && isPixelFormat(value);
   if (name === 'codec_name') return detail === undefined && /^\w+$/.test(value) && isSettingId(value);
-  if (name === 'r_frame_rate' || name === 'avg_frame_rate') return detail === undefined && /^\d+\/[1-9]\d*$/.test(value);
-  if (name === 'sample_aspect_ratio' || name === 'display_aspect_ratio') return detail === undefined && ratio(value);
+  // FFprobe uses different unknown values for rates and aspect ratios.
+  if (name === 'r_frame_rate' || name === 'avg_frame_rate') {
+    return detail === undefined && (value === '0/0' || /^\d+\/[1-9]\d*$/.test(value));
+  }
+  if (name === 'sample_aspect_ratio' || name === 'display_aspect_ratio') {
+    return detail === undefined && (value === 'N/A' || value === '0:1' || ratio(value));
+  }
   if (/^aspect[ _-]?ratio$/.test(name)) {
     const orientation = /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i;
     if (detail === undefined) {

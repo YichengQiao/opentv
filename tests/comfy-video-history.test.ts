@@ -289,6 +289,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         const original = files[slot];
         for (const message of [
           'File does not exist', 'Failed to download video', 'Video file not found',
+          '404 - File not found', '404 - Missing file', '500 - Internal server error.', '502\u2014Bad Gateway',
+          '404 \u2013 File not found', 'Error 504 - Gateway Timeout',
           'The requested file does not exist.', 'Could not retrieve the video file',
           'Failed to download the clip: missing output', 'Output file is missing', 'Video download failed',
           'Failed to download video (HTTP 404)', 'Video download failed [502 Bad Gateway]',
@@ -347,6 +349,9 @@ for (const engine of ['comfyui', 'freevideo']) {
           { code: 'ECONNREFUSED', syscall: 'connect', address: '127.0.0.1', port: 8188 },
           { code: 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH' }, { cause: { code: 'UND_ERR_SOCKET' } },
           { code: 'ERR_STREAM_PREMATURE_CLOSE' }, { message: 'terminated' },
+          { code: 'ABORT_ERR' }, { cause: { code: 'ABORT_ERR' } },
+          { code: 'ENOENT', syscall: 'open', path: 'take.mp4' }, { code: 'EIO', syscall: 'read' },
+          { cause: { code: 'EACCES', path: 'take.mp4' } }, { cause: { code: 'EISDIR', syscall: 'read' } },
           { detail: 'Response body length does not match content-length header' },
         ]) {
           const clip = Buffer.from(JSON.stringify(failure));
@@ -408,6 +413,12 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['pix_fmt', 'yuv420p'], ['pix_fmt', 'gbrp10le'], ['codec_name', 'h264'], ['codec_name', 'mpeg4'],
       ['avg_frame_rate', '30000/1001'], ['r_frame_rate', '25/1'],
       ['sample_aspect_ratio', '4:3'], ['display_aspect_ratio', '16:9'],
+      ['sample_aspect_ratio', 'N/A'], ['display_aspect_ratio', 'N/A'],
+      ['sample_aspect_ratio', '0:1'], ['display_aspect_ratio', '0:1'],
+      ['avg_frame_rate', '0/0'], ['r_frame_rate', '0/0'],
+      ['prompt', '404 - File not found on a poster'], ['prompt', '500 - Internal server error on a sign'],
+      ['prompt', '404 - Not Found on a shop window'], ['prompt', '{"code":"ENOENT","prompt":"Render this label"}'],
+      ['prompt', '{"code":"EDIT","syscall":"read"}'], ['prompt', '{"code":"SCENE","path":"take.mp4"}'], ['prompt', '{"cause":{"code":"EACCES","label":"caption"}}'],
       ['prompt', 'Terminated on a shop sign'], ['prompt', 'Response length mismatch on a billboard'],
       ['prompt', '{"code":500,"seed":42}'], ['prompt', '{"code":"SCENE_404","prompt":"terminated"}'],
       ['pixel_format', 'yuv420p'], ['pixel_format', 'yuv420p10le'], ['pixel_format', 'rgb24'],
@@ -451,6 +462,11 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['pix_fmt', 'gray99le'], ['codec_name', 'ECONNREFUSED'], ['codec_name', 'UND_ERR_SOCKET'],
       ['codec_name', 'terminated'], ['avg_frame_rate', '24/0'], ['r_frame_rate', '24/1 failed'],
       ['sample_aspect_ratio', '1:0'], ['display_aspect_ratio', '16:9 (Error)'],
+      ['sample_aspect_ratio', 'N/A (error)'], ['display_aspect_ratio', 'N/A failed'],
+      ['avg_frame_rate', 'N/A'], ['sample_aspect_ratio', '0/0'], ['r_frame_rate', '0:1'],
+      ['render', 'N/A'], ['aspect_ratio', 'N/A'], ['display_aspect_ratio', '0:2'],
+      ['sample_aspect_ratio', 'N/A', 'video/mp4'], ['display_aspect_ratio', 'N/A', 'video/mp4'],
+      ['r_frame_rate', '0/0', 'video/mp4'], ['sample_aspect_ratio', '0:1', 'video/mp4'],
       ['render', 'h264'], ['render', '30000/1001'], ['render', '1:1'],
       ['pix_fmt', 'yuv420p', 'video/mp4'], ['codec_name', 'h264', 'video/mp4'],
       ['r_frame_rate', '25/1', 'video/mp4'], ['avg_frame_rate', '30000/1001', 'video/mp4'],
