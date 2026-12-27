@@ -9,6 +9,7 @@ import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createWorkflowProviderAdapter, ModelUnavailableError } from '../server/providers/store.ts';
 import { createServer } from './fixtures/server.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 
 test('frame references count once and the declared boundary is inclusive', () => {
   const [model] = compatibleCatalog({ providerId: 'studio', baseUrl: 'https://studio.invalid/v1' },
@@ -109,9 +110,14 @@ test('video preflight counts planned references before upstream image submission
   assert.ok(calls.every(url => url.endsWith('/models')));
 });
 
-async function frameWorkflow(t: TestContext, limit: number | null) {
+async function frameWorkflow(t: TestContext, limit: number | null, engine?: 'comfyui' | 'freevideo') {
   const { studio, providerId, model, project, canvas, inputAssets } = await setup(t, limit);
   const ids = [project.id, canvas.id] as const;
+  const channel = engine ? { providerId: 'local-minimax-h3', model: 'local/minimax-h3-ref2va' } : { providerId, model: 'clip' };
+  if (engine) await studio.providers.upsertProvider({
+    id: channel.providerId, name: 'Local', kind: 'local-video', baseUrl: 'http://127.0.0.1:8188',
+    enabled: true, notes: 'engine=' + engine,
+  });
   const adapter = createWorkflowProviderAdapter(studio.providers);
   const calls: string[] = [];
   t.mock.method(adapter, 'generateImage', async ({ prompt }: { prompt: string }) => {
@@ -130,7 +136,7 @@ async function frameWorkflow(t: TestContext, limit: number | null) {
   })).node.id;
   const video = async (source: string, mode: string) => {
     const { node } = await studio.store.addNode(...ids, { type: 'video', data: {
-      providerId, model: 'clip', prompt: 'Rain', mode,
+      ...channel, prompt: 'Rain', mode,
     } });
     await studio.store.connectNodes(...ids, { source, target: node.id,
       targetHandle: mode === 'image-to-video' ? 'first_frame' : 'ref_image' });
@@ -253,3 +259,40 @@ test('continuing preserves independent and shared images while skipping unused b
   assert.match(job.error ?? '', frameError);
   assert.deepEqual(calls.sort(), ['Independent', 'Shared', 'Shared', 'reference-to-video']);
 });
+
+for (const engine of ['comfyui', 'freevideo'] as const) {
+  test(`${engine} skips a batch feeding only a single-slot custom video`, async t => {
+    isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
+      '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
+    });
+    const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+    await video(await image('Batch', 2), 'reference-to-video');
+    await image('Independent', 1);
+    const { job } = await run(false);
+    assert.deepEqual(calls, ['Independent']);
+    assert.match(job.error ?? '', /one slot per reference image/);
+  });
+
+  test(`${engine} keeps the shared batch for the custom video that accepts it`, async t => {
+    isolateLocalWorkflows(t).OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
+      '1': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_1}}' } },
+      '2': { class_type: 'LoadImage', inputs: { image: '{{REF_IMAGE_2}}' } },
+    });
+    const { calls, references, image, video, store, ids, run } = await frameWorkflow(t, 4, engine);
+    const shared = await image('Shared', 2);
+    const extra = await image('Unused', 1);
+    const blocked = await video(shared, 'reference-to-video');
+    await store.connectNodes(...ids, { source: extra, target: blocked, targetHandle: 'ref_image' });
+    await video(shared, 'reference-to-video');
+    await image('Independent', 1);
+
+    const { job, canvas } = await run(false);
+    assert.match(job.error ?? '', /one slot per reference image/);
+    assert.match(canvas.nodes.find(n => n.id === blocked)?.data.errorMessage ?? '', /one slot per reference image/);
+    assert.equal(canvas.nodes.find(n => n.id === extra)?.data.status, 'idle');
+    assert.deepEqual(calls.sort(), ['Independent', 'Shared', 'Shared', 'reference-to-video']);
+    const outputs = canvas.nodes.find(n => n.id === shared)!.data.outputAssets!;
+    const paths = await Promise.all(outputs.map(o => store.resolveAssetAbsolutePath(ids[0], o.relativePath)));
+    assert.deepEqual(references, [paths]);
+  });
+}
