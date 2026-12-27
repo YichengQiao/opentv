@@ -376,6 +376,12 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['middle', Buffer.from('416'), 'application/json'],
       ['duration_ms', Buffer.from('500.'), 'application/json'],
       ['prompt', Buffer.from('[{"error":"clip unavailable"')],
+      ['prompt', Buffer.from('[{"error":"retry|failed"}')],
+      ['resolution', Buffer.from('1920x1080'), 'application/json'],
+      ['sampler', Buffer.from('euler'), 'application/json'],
+      ['sampler', Buffer.from('Forbidden'), 'application/octet-stream'],
+      ['aspect_ratio', Buffer.from('16:9'), undefined, 200, 'output', 'video/mp4'],
+      ['resolution', Buffer.from('1920x1080'), 'application/octet-stream', 200, 'output', 'video/mp4'],
       ['prompt', Buffer.from('[{"status":"Not Found"}]'), 'application/octet-stream'],
       ['middle', Buffer.from('"Not Found".'), 'text/plain'],
       ['middle', Buffer.from('503 Service Unavailable!'), 'text/plain'],
@@ -620,6 +626,12 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['prompt', Buffer.from('"Stay here," she says, watching the train.')],
       ['positive_prompt', Buffer.from('["street":"station":0.6] at dusk'), 'application/octet-stream'],
       ['prompt', Buffer.from('[{storm|rain}:clear:0.3]')],
+      ['prompt', Buffer.from('[{rain|{fog|snow}}:clear:0.3]')],
+      ['negative_prompt', Buffer.from('[{|rain}:sun:0.3]'), 'application/octet-stream'],
+      ['resolution', Buffer.from('1920x1080')],
+      ['aspect_ratio', Buffer.from('16:9'), 'application/octet-stream'],
+      ['sampler', Buffer.from('euler'), 'application/x-download'],
+      ['seed', Buffer.from('00042'), 'application/octet-stream'],
       ['negative_prompt', Buffer.from('[{fog|haze}:clear:0.5]'), 'application/octet-stream'],
       ['seed', Buffer.from('00042'), 'text/plain'],
       ['frame_count', Buffer.from('0048'), 'text/plain'],
@@ -681,6 +693,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       for (const message of [
         ...failures,
         '404 Not Found - file missing', '403 Forbidden (expired)', 'HTTP 404 Not Found', 'Error reading file', 'Error code: 404',
+        '["HTTP/1.1 404 Not Found"]', '["Error reading file"]', '502 Bad Gateway.\nproxy trace',
+        '"Not Found"\r\nrequest details',
       ]) {
         respond(Buffer.from(message));
         await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
@@ -695,6 +709,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         '{"statusCode":"HTTP 502 Bad Gateway"}', '{"status_code":"HTTP/1.1 401 Unauthorized"}',
         '{"code":"503 Service Unavailable","message":"Clip unavailable"}',
         '{"message":"HTTP/1.1 404 Not Found"}', '{"detail":"HTTP/2 503 Service Unavailable"}',
+        JSON.stringify({ message: '502 Bad Gateway.\nproxy trace' }),
+        JSON.stringify({ detail: '"Not Found"\r\nrequest details' }),
         '{"status":"Not Found"}', '{"statusCode":"Forbidden!"}', '{"code":"Bad Gateway.","message":"Clip unavailable"}',
         ...failures.flatMap(text => [JSON.stringify({ detail: text }), JSON.stringify({ message: text })]),
       ]) {

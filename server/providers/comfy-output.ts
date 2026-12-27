@@ -272,12 +272,12 @@ function isMetadata(value: unknown) {
 function isFailureHeading(text: string, statusField = false) {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
-  text = text.replace(/^["']+|["'.!?]+$/g, '').trim();
+  text = text.split(/[\r\n]/, 1)[0].trim().replace(/^["']+|["'.!?]+$/g, '').trim();
   if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
   if (statusField && /^(?:failed$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
-  const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
+  const heading = text.split(':', 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
@@ -329,34 +329,40 @@ function isSubtitleDocument(text: string) {
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
   const type = header?.split(';')[0].trim().toLowerCase() ?? '';
-  // Generic download headers do not establish that arbitrary text is a sidecar.
-  // Require a complete JSON document when the server gives no specific format.
+  // An unlabelled response needs a recognizable setting or a complete document.
   const generic = isGenericDownloadType(type);
   const yaml = /^(?:application|text)\/(?:x-)?ya?ml$/.test(type);
   const lines = /^(?:application|text)\/(?:x-)?(?:ndjson|jsonl|jsonlines)$/.test(type);
-  const json = type === 'application/json' || type === 'text/json';
+  const format = generic && typeof item.format === 'string' ? item.format.split(';')[0].trim().toLowerCase() : type;
+  const json = format === 'application/json' || format === 'text/json' || (generic && /\.json$/i.test(item.filename));
   if (!generic && !yaml && !lines && !json && !type.startsWith('text/') && type !== 'application/xml' && type !== 'application/x-subrip') return false;
   if (type === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
     // A blank prompt needs both a setting name and a text label. An empty
     // unlabelled download could instead be a missing clip.
-    const plain = type === 'text/plain' || (generic && typeof item.format === 'string' && /^text\/plain(?:;|$)/i.test(item.format.trim()));
+    const plain = format === 'text/plain';
     const prompt = /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
     if (!text) return plain && prompt;
+    const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
+    if (generic && !json) {
+      // These common settings are not JSON. Match both the name and value.
+      if (/^(?:(?:image|video|frame)[ _-]?)?resolution$/.test(name) && /^\d+\s*[xX\u00d7]\s*\d+$/.test(text)) return true;
+      if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
+      if (/^(?:sampler|scheduler)(?:[ _-]?name)?$/.test(name) && /^[a-z][\w.-]*$/i.test(text)) return isDocumentText(text);
+    }
     // A finite JSON number can be written as 500, 500.0 or 5e2. Only a named
     // setting distinguishes these values from an ambiguous HTTP status.
     if ((generic || json || plain) && /^(?:-?\d[\d.eE+-]*|"[45]\d\d")$/.test(text)) {
-      const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
       if (/^(?:seed|frame[ _-]?count|duration[ _-]?ms)$/.test(name) ||
           /^(?:(?:image|video|frame)[ _-]?)?(?:width|height|resolution)$/.test(name)) {
         // Text exports may pad integers. JSON numbers cannot have leading zeros.
-        if (plain && /^0\d+$/.test(text)) return Number.isFinite(Number(text));
+        if (!json && /^0\d+$/.test(text)) return Number.isFinite(Number(text));
         return text.startsWith('"') || Number.isFinite(JSON.parse(text));
       }
     }
-    if (generic && /^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
-    if (prompt && (generic || plain)) {
+    if (generic && !json && /^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
+    if (!json && ((prompt && (generic || plain)) || (plain && text.startsWith('[')))) {
       // Quoted dialogue and weighted prompts can start like JSON. Keep actual
       // JSON on the metadata path and never fall back for broken error objects.
       try {
@@ -364,7 +370,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       } catch (error) {
         if (!(error instanceof SyntaxError)) return false;
         // A weighted alternative can start with [{storm|rain}:...].
-        const alternative = /^\[\s*\{[^{}"|\r\n]+\|[^{}"\r\n]+\}/.test(text);
+        const alternative = /^\[\s*\{[^"|\r\n]*\|[^"\r\n]*\}/.test(text);
         if (!alternative && /^(?:\{\s*"|\[\s*\{)/.test(text)) return false;
         return isDocumentText(text);
       }
