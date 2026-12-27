@@ -6,6 +6,7 @@ import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { mediaOwner } from '../server/workflows/media-retry.ts';
 import { captureRunInputs, fingerprint } from '../server/workflows/run-review.ts';
+import { activeVisualTake, unrestoredImageNumbers } from '../web/src/utils/takeSpecs.ts';
 import { mediaAction } from './fixtures/media-actions.ts';
 import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
@@ -119,3 +120,27 @@ test('a continued batch keeps the notice on the earlier unmodified model output'
   const take = (await read()).takeHistory!.at(-1)!;
   assert.deepEqual(take.outputAssets!.map(asset => asset.originalMissing), [true, undefined]);
 });
+
+for (const legacy of [true, false]) {
+  const notice = legacy ? 'keeps a general warning for older results' : 'names both failed images';
+  test('resuming a mixed expansion ' + notice, async t => {
+    const { args, executor, read, store } = await setup(t, [matching, reshaped, new Error('offline'), reshaped, matching], 4);
+    await assert.rejects(executor.runNode(...args), /offline/);
+    const history = (await read()).takeHistory!;
+    assert.deepEqual(history.map(take => take.originalMissing), [undefined, true]);
+    if (legacy) {
+      // Earlier releases recorded the failure only on the take.
+      for (const take of history) {
+        for (const asset of take.outputAssets!) delete asset.originalMissing;
+      }
+      await store.updateNode(...args, { data: { takeHistory: history, outputAssets: history[1].outputAssets } });
+    }
+    await executor.runNode(...args, await mediaAction(store, args, 'recover'));
+    await executor.runNode(...args, await mediaAction(store, args, 'fill'));
+    const resumed = await read();
+    const take = activeVisualTake(resumed)!;
+    assert.equal(take.originalMissing, true);
+    assert.deepEqual(take.outputAssets!.map(asset => asset.originalMissing), [undefined, legacy ? undefined : true, true, undefined]);
+    assert.deepEqual(unrestoredImageNumbers(take, resumed.takeHistory), legacy ? [] : [2, 3]);
+  });
+}

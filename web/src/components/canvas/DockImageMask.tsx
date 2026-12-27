@@ -7,7 +7,7 @@ import { api } from '@/api/client';
 import { useAppStore } from '@/store/useAppStore';
 import { useI18n } from '@/store/useI18n';
 import { openMediaLightbox } from '@/utils/nodeVisuals';
-import { activeVisualTake } from '@/utils/takeSpecs';
+import { activeVisualTake, unrestoredImageNumbers } from '@/utils/takeSpecs';
 import { LazyStyle } from '../common/LazyStyle';
 import imageMaskCss from './image-mask.css?inline';
 
@@ -52,7 +52,7 @@ export function DockImageMask({ node, model, busy, setBusy }: {
   const reshaped = take?.originalMissing && (
     <p className="otv-muted" role="status">
       {outputs.length > 1
-        ? expandCopy.unrestoredBatch(outputs.flatMap((asset, i) => asset.originalMissing ? [i + 1] : []))
+        ? expandCopy.unrestoredBatch(unrestoredImageNumbers(take, node.data.takeHistory))
         : expandCopy.unrestored}
     </p>
   );
