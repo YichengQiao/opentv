@@ -520,8 +520,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     t.after(() => rm(dir, { recursive: true, force: true }));
     const image = join(dir, 'first.png'), lastImage = join(dir, 'last.png');
     const first = makeValidPng(), last = makeValidPng(0, 0, 255);
-    await writeFile(image, first);
-    await writeFile(lastImage, last);
+    await Promise.all([writeFile(image, first), writeFile(lastImage, last)]);
     const referenceImages = [lastImage, image];
     const file = join(dir, 'video.json');
     env.OPENTV_LOCAL_H3_WORKFLOW = file;
@@ -529,9 +528,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       new Map([[node.id, { mode, videoInputs: { image, lastImage, referenceImages } }]]), true);
     const generate = () => adapter.generateVideo({ model, mode, providerId: id, prompt: 'shot',
       firstFramePath: image, lastFramePath: lastImage, referenceImagePaths: referenceImages });
-    const graph = (start: unknown, end: string, loader = 'LoadImage') => JSON.stringify({
+    const graph = (start: unknown, end: string, loader = 'LoadImage', extra = {}) => JSON.stringify({
       1: { class_type: loader, inputs: { image: start } },
-      2: { class_type: loader, inputs: { image: end } },
+      2: { class_type: loader, inputs: { image: end, ...extra } },
       3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
         description: '{{FIRST_FRAME}}', image: ['{{LAST_FRAME}}', 0] } },
       4: { class_type: 'SaveVideo', inputs: { filename: '{{FIRST_FRAME}}' } },
@@ -542,9 +541,13 @@ for (const engine of ['comfyui', 'freevideo']) {
     });
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
     await check();
-    await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
-    await assert.rejects(generate(), /LAST_FRAME/);
-    await assert.rejects(check(), /LAST_FRAME/);
+    for (const loader of ['LoadImage', 'VHS_LoadImagePath']) {
+      for (const extra of [{}, { filename: '{{LAST_FRAME}}' }, { image_path: '{{LAST_FRAME}}' }]) {
+        await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png', loader, extra));
+        await assert.rejects(generate(), /LAST_FRAME/);
+        await assert.rejects(check(), /LAST_FRAME/);
+      }
+    }
     for (const invalid of ['old.png', '../{{FIRST_FRAME}}', './/../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}',
       ['{{FIRST_FRAME}}'], 'old/{{FIRST_FRAME}}', './old/{{FIRST_FRAME}} [input]']) {
       await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
@@ -563,28 +566,25 @@ for (const engine of ['comfyui', 'freevideo']) {
       await assert.rejects(generate(), /FIRST_FRAME/);
     }
     assert.deepEqual(requests, []);
-    for (const [prefix, suffix] of [[folder, ''], ['input/', ''], ['./input/', ''], ['.\\input\\', ''],
-      ['ComfyUI/input folder/', ''], ['"input/', '"'], [' "' + folder, '" '], ['input/', ' \t']]) {
-      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, prefix + '{{LAST_FRAME}}' + suffix, 'VHS_LoadImagePath'));
+    const checkPaths = async (loader: string, prefix: string, suffix: string, numbered = false) => {
+      const end = numbered ? '{{REF_IMAGE_1}}' : prefix + '{{LAST_FRAME}}' + suffix;
+      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, end, loader));
       await check();
       await generate();
       assert.deepEqual(uploads.splice(0), [first, last]);
       const paths = prompts.shift() as Record<string, { inputs: { image: string } }>;
       assert.equal(paths['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png' + suffix);
-      assert.equal(paths['2'].inputs.image, prefix + 'inputs/ref (1).png' + suffix);
+      assert.equal(paths['2'].inputs.image, numbered ? 'inputs/ref (1).png' : prefix + 'inputs/ref (1).png' + suffix);
+    };
+    for (const [prefix, suffix] of [[folder, ''], ['input/', ''], ['./input/', ''], ['.\\input\\', ''],
+      ['ComfyUI/input folder/', ''], ['"input/', '"'], [' "' + folder, '" '], ['input/', ' \t']]) {
+      await checkPaths('VHS_LoadImagePath', prefix, suffix);
     }
+    for (const suffix of ['', ' [input]']) await checkPaths('LoadImage', folder, suffix);
     for (const [prefix, suffix] of [
       ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],
       ['.//', ' [input]'], ['.\\\\.//', ''], ['.//.\\/', ' [input]'],
-    ]) {
-      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, '{{REF_IMAGE_1}}'));
-      await check();
-      await generate();
-      assert.deepEqual(uploads.splice(0), [first, last]);
-      const submitted = prompts.shift() as Record<string, { inputs: { image: string } }>;
-      assert.equal(submitted['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png' + suffix);
-      assert.equal(submitted['2'].inputs.image, 'inputs/ref (1).png');
-    }
+    ]) await checkPaths('LoadImage', prefix, suffix, true);
     for (const [start, end] of [['file_path', 'filename'], ['image_paths', 'imagePath']]) {
       await writeFile(file, JSON.stringify({
         1: { class_type: 'CustomLoader', inputs: { [start]: '{{FIRST_FRAME}}', [end]: '{{LAST_FRAME}}' } },

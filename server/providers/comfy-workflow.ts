@@ -36,6 +36,8 @@ async function readGraph(spec: string, setting: string, numbers?: Record<string,
 const placeholder = /\{\{([A-Z0-9_]+)\}\}/g;
 
 function isFrameField(key: string, node: string) {
+  // These loaders read only image. Extra fields can point at a different file.
+  if (node === 'LoadImage' || node === 'VHS_LoadImagePath') return key === 'image';
   // Custom nodes use both source_image and firstFrameImage, sometimes numbered.
   const field = key.toLowerCase().replace(/[_ -]/g, '').replace(/\d+$/, '');
   // Save nodes can use the same filename fields for their output.
@@ -49,9 +51,10 @@ function frameSlot(value: string, node: string) {
   // VideoHelperSuite strips pasted whitespace and double quotes before lookup.
   if (node === 'VHS_LoadImagePath') value = value.trim().replace(/^"|"$/g, '');
   const path = value.replace(/ \[input\]$/, '');
-  // LoadImage is already relative to the input directory. An extra folder
-  // could silently select an older image with the same assigned filename.
-  if (node === 'LoadImage') return path.replace(/^(?:\.[\\/]+)+/, '');
+  // LoadImage resolves relative names under the input directory. An extra
+  // folder could silently select an older image with the same assigned name.
+  const absolute = win32.isAbsolute(path);
+  if (node === 'LoadImage' && !absolute) return path.replace(/^(?:\.[\\/]+)+/, '');
   // Compare only the filename. Resolving the path on the Studio host would
   // lose parent segments and use the wrong working directory for remote engines.
   const parts = path.split(/[\\/]/);
@@ -59,7 +62,7 @@ function frameSlot(value: string, node: string) {
   if (parts.includes('..')) return '';
   // Keep relative folders with interior spaces, but reject URLs and prose
   // prepended to a rooted path. The engine can use either slash direction.
-  if (!win32.isAbsolute(path) && parts.some(dir => dir !== dir.trim() || dir.includes(':'))) return '';
+  if (!absolute && parts.some(dir => dir !== dir.trim() || dir.includes(':'))) return '';
   return filename;
 }
 
