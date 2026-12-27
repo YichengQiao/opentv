@@ -508,6 +508,72 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(mimeTypes, ['image/jpeg', 'image/jpeg']);
   });
 
+  test(engine + ' checks each canvas frame before upload and again after a workflow edit', async t => {
+    const { uploads, prompts, requests } = backend(t, true);
+    const { service, id, env } = await localService(t, 'engine=' + engine);
+    const adapter = createWorkflowProviderAdapter(service);
+    const { model } = videoOptions;
+    const mode = 'first-last-frame';
+    const node: CanvasNode = { id: 'shot', type: 'video', position: { x: 0, y: 0 },
+      data: { label: 'Shot', nodeType: 'video', status: 'idle', model, mode, providerId: id } };
+    const dir = await mkdtemp(join(tmpdir(), 'frame-inputs-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const image = join(dir, 'first.png'), lastImage = join(dir, 'last.png');
+    const first = makeValidPng(), last = makeValidPng(0, 0, 255);
+    await writeFile(image, first);
+    await writeFile(lastImage, last);
+    const referenceImages = [lastImage, image];
+    const file = join(dir, 'video.json');
+    env.OPENTV_LOCAL_H3_WORKFLOW = file;
+    const check = () => adapter.validateMediaBindings([node], undefined,
+      new Map([[node.id, { mode, videoInputs: { image, lastImage, referenceImages } }]]), true);
+    const generate = () => adapter.generateVideo({ model, mode, providerId: id, prompt: 'shot',
+      firstFramePath: image, lastFramePath: lastImage, referenceImagePaths: referenceImages });
+    const graph = (start: string, end: string) => JSON.stringify({
+      1: { class_type: 'LoadImage', inputs: { image: start } },
+      2: { class_type: 'LoadImage', inputs: { image: end } },
+      3: { class_type: 'Video', inputs: { start: ['1', 0], end: ['2', 0], filename_prefix: '{{LAST_FRAME}}',
+        description: '{{FIRST_FRAME}}', image: ['{{LAST_FRAME}}', 0] } },
+    });
+    await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
+    await check();
+    await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
+    await assert.rejects(generate(), /LAST_FRAME/);
+    await assert.rejects(check(), /LAST_FRAME/);
+    await writeFile(file, graph('old.png', '{{LAST_FRAME}}'));
+    await assert.rejects(check(), /FIRST_FRAME/);
+    await assert.rejects(generate(), /FIRST_FRAME/);
+    await writeFile(file, graph('{{FIRST_FRAME}}', '{{REF_IMAGE_2}}'));
+    await assert.rejects(check(), /LAST_FRAME/);
+    await assert.rejects(generate(), /LAST_FRAME/);
+    assert.deepEqual(requests, []);
+    await writeFile(file, graph('{{FIRST_FRAME}} [input]', '{{REF_IMAGE_1}}'));
+    await check();
+    await generate();
+    assert.deepEqual(uploads, [first, last]);
+    const submitted = prompts[0] as Record<string, { inputs: { image: string } }>;
+    assert.equal(submitted['1'].inputs.image, 'inputs/start "{{LAST_FRAME}}".png [input]');
+    assert.equal(submitted['2'].inputs.image, 'inputs/ref (1).png');
+  });
+
+  test(engine + ' checks a single frame before dispatch and accepts wrapped image lists', async t => {
+    const { requests, uploads, prompts } = backend(t, true);
+    const beforeDispatch = t.mock.fn(async () => {});
+    const image = makeValidPng();
+    const opts = { ...videoOptions, notes: 'engine=' + engine, mode: 'image-to-video', image, beforeDispatch };
+    const run = (slot: string) => generateLocalVideo(opts, { OPENTV_LOCAL_H3_WORKFLOW: JSON.stringify({
+      1: { class_type: 'Video', inputs: { frames: { __value__: [slot] }, text: '{{FIRST_FRAME}}' } },
+    }) });
+    await assert.rejects(run('old.png'), /FIRST_FRAME/);
+    assert.equal(beforeDispatch.mock.callCount(), 0);
+    assert.deepEqual(requests, []);
+    await run('{{FIRST_FRAME}}');
+    assert.equal(beforeDispatch.mock.callCount(), 1);
+    assert.deepEqual(uploads, [image]);
+    const submitted = prompts[0] as Record<string, { inputs: { frames: unknown } }>;
+    assert.deepEqual(submitted['1'].inputs.frames, { __value__: ['inputs/start "{{LAST_FRAME}}".png'] });
+  });
+
   test(engine + ' ignores unused reference slots for a first/last-frame shot', async t => {
     const { prompts, uploads } = backend(t, true);
     const { service, id, env } = await localService(t, 'engine=' + engine);

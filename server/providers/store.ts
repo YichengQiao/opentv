@@ -1,7 +1,7 @@
 import { videoUpscaleProtocol } from '../../shared/video-upscale.ts';
 import { runwayModel, runwayVideoModel, runwayProviderId, runwayUrl, usesRunway } from '../../shared/runway.ts';
 import type { ProviderGatewayLike } from '../workflows/executor.ts';
-import { assertVideoReferenceCount, preflightVideoReferenceCount, shouldCheckVideoReferences, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
+import { assertVideoReferenceCount, preflightVideoReferenceCount, preflightVideoFrames, videoInputChecks, validateVideoRequest, type VideoGenerationRequest } from './video-request.ts';
 export type { VideoGenerationRequest } from './video-request.ts';
 import type { NodeModelValidationContext, WorkflowVideoInput } from '../workflows/execution-provider.ts';
 import { isSpeechRequest } from './compatible-speech.ts';
@@ -23,7 +23,7 @@ import {
 } from '../../shared/ui-preferences.ts';
 import { graphVideoDefault } from './graph-video-policy.ts';
 import { videoChoices } from '../../shared/run-review.ts';
-import { hasReferenceMedia, referenceProtocol } from '../../shared/video-references.ts';
+import { referenceProtocol } from '../../shared/video-references.ts';
 import { compatibleMediaFallback, isArkMediaModel, isArkProvider, missingArkKey, requiresCompatibleKey, sameCompatibleGateway } from '../../shared/compatible-provider.ts';
 import { isMusicTrack, supportsCompatibleMusic } from './compatible-music.ts';
 import { compatibleSfxDefault } from './compatible-sfx.ts';
@@ -3422,10 +3422,9 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
         }
         const checkVideoSpecs = modeLower !== 'upscale' && (data.durationSec !== undefined || data.resolution);
         const inputs = context.videoInputs;
-        const mixed = context.referenceReview || hasReferenceMedia(inputs?.references);
-        const checkRefs = context.mode === 'reference-to-video' && inputs &&
-          shouldCheckVideoReferences(providers, rawModel, data.providerId, inputs.referenceImages.length);
-        if (type === 'video' && (checkRefs || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
+        const { mixed, references, frames } = videoInputChecks(providers, rawModel, data.providerId, context, workflowPreflight);
+        const checkRefs = inputs && references;
+        if (type === 'video' && (checkRefs || frames || mixed || (rawModel && checkVideoSpecs) || (checkCompatible &&
             (rawModel || data.providerId || inputs?.image || inputs?.lastImage || inputs?.referenceImages.length || inputs?.video)))) {
           const { model, provider } = await resolveBinding().catch(error => videoBindingError(error, data, compatibleProviders));
           if (checkRefs) await preflightVideoReferenceCount(provider, inputs.referenceImages.length);
@@ -3433,6 +3432,7 @@ export function createWorkflowProviderAdapter(service: ProviderService = getProv
             const { preflightReferences } = await import('./reference-inputs.ts');
             await preflightReferences(model, provider, data, context, workflowPreflight, signal);
           }
+          if (frames) await preflightVideoFrames(provider, frames);
           if (provider.kind === 'openai-compatible') {
             const { assertCompatibleFrameMode, compatibleEditRequest, validateCompatibleEdit } = await import('./compatible-video.ts');
             const edit = compatibleEditRequest(model, {

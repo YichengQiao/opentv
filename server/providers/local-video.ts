@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
@@ -735,8 +735,8 @@ async function generateViaH3cCli(opts: LocalVideoGenerationOptions): Promise<Loc
   }
 }
 
-export function prepareLocalVideoWorkflow(referenceCount: number, numbers?: Record<string, number>, env?: NodeJS.ProcessEnv) {
-  return prepareComfyVideoWorkflow(workflowSpec('video', env), referenceCount, numbers);
+export function prepareLocalVideoWorkflow(referenceCount: number, frames?: VideoFrameInputs, numbers?: Record<string, number>, env?: NodeJS.ProcessEnv) {
+  return prepareComfyVideoWorkflow(workflowSpec('video', env), referenceCount, numbers, frames);
 }
 
 export async function generateLocalVideo(
@@ -767,9 +767,9 @@ export async function generateLocalVideo(
   const seed = opts.seed ?? Math.floor(Math.random() * 2_147_483_647);
   opts.signal?.throwIfAborted();
   // Frame modes also carry their first/last paths in referenceImages.
-  const referenceCount = opts.mode === 'reference-to-video' || (!opts.mode && !opts.image && !opts.lastImage)
-    ? opts.referenceImages?.length ?? 0 : 0;
-  const custom = await prepareLocalVideoWorkflow(referenceCount, {
+  const referenceMode = opts.mode === 'reference-to-video' || (!opts.mode && !opts.image && !opts.lastImage);
+  const referenceCount = referenceMode ? opts.referenceImages?.length ?? 0 : 0;
+  const custom = await prepareLocalVideoWorkflow(referenceCount, referenceMode ? undefined : opts, {
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   }, env);
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');

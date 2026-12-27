@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
+import type { LocalVideoGenerationOptions } from './local-video.ts';
 
+export type VideoFrameInputs = Pick<LocalVideoGenerationOptions, 'image' | 'lastImage' | 'referenceImages'>;
 type ComfyNode = { class_type: string; inputs: Record<string, unknown> };
 type Graph = Record<string, ComfyNode>;
 export type PreparedImageWorkflow = { graph?: Graph; referenceCount: number };
@@ -32,6 +34,30 @@ async function readGraph(spec: string, setting: string, numbers?: Record<string,
 
 const placeholder = /\{\{([A-Z0-9_]+)\}\}/g;
 
+function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
+  const slots = new Set<string>();
+  for (const { inputs } of Object.values(graph)) {
+    for (const [key, value] of Object.entries(inputs)) {
+      // LoadImage and custom nodes can take a filename, a list or a wrapped literal.
+      const field = key.replace(/_?\d+$/, '').toLowerCase();
+      if (!/^(?:start|end|path|refs?|references?)$/.test(field) &&
+          !/^(?:(?:start|end|first|last|input|ref|reference)_?)?(?:images?|frames?)(?:_path|_list)?$/.test(field)) continue;
+      const literal = isRecord(value) ? value.__value__ : value;
+      const items = Array.isArray(literal) ? literal : [literal];
+      // A [nodeId, outputIndex] link does not consume an upload.
+      if (items.every(item => typeof item === 'string')) {
+        for (const item of items) slots.add(item.replace(/ \[input\]$/, ''));
+      }
+    }
+  }
+  for (const [key, frame] of [['FIRST_FRAME', image], ['LAST_FRAME', lastImage]] as const) {
+    if (!frame || slots.has('{{' + key + '}}')) continue;
+    // The uploader reuses a frame for numbered references to the same file.
+    if (referenceImages.some((ref, i) => ref === frame && slots.has('{{REF_IMAGE_' + (i + 1) + '}}'))) continue;
+    throw new NodeValidationError('OPENTV_LOCAL_H3_WORKFLOW needs {{' + key + '}} in a frame input.');
+  }
+}
+
 function collectInputs(value: unknown, names: Set<string>) {
   if (typeof value === 'string') {
     for (const match of value.matchAll(placeholder)) names.add(match[1]);
@@ -55,6 +81,7 @@ export async function prepareComfyVideoWorkflow(
   spec: string | undefined, referenceCount: number,
   // Preflight only needs to parse the graph. Dispatch supplies the actual numeric inputs.
   numbers: Record<string, number> = { WIDTH: 1, HEIGHT: 1, FRAMES: 1, FPS: 1, SEED: 0 },
+  frames?: VideoFrameInputs,
 ) {
   if (!spec) {
     if (referenceCount > 1) {
@@ -63,6 +90,7 @@ export async function prepareComfyVideoWorkflow(
     return;
   }
   const graph = await readGraph(spec, 'OPENTV_LOCAL_H3_WORKFLOW', numbers);
+  if (frames?.image || frames?.lastImage) checkFrameInputs(graph, frames);
   // A shared graph may have an unused reference branch in frame or text mode.
   if (referenceCount > 0) {
     const names = new Set<string>();

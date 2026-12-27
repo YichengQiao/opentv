@@ -42,6 +42,8 @@ For **reference-to-video**, a custom ComfyUI or FreeVideo graph needs `"{{REF_IM
 
 To use the video node’s negative prompt in ComfyUI or FreeVideo, set the negative text encoder’s text input to `"{{NEGATIVE_PROMPT}}"`. An unset negative prompt becomes an empty string. Keep a fixed text value in the graph if you want the same exclusions for every shot.
 
+For **image-to-video** and **first/last-frame** shots, put each supplied frame in an image input such as `LoadImage.image`. A numbered reference also works when it points to the same frame. A token in a prompt or output filename alone does not supply the frame. Custom nodes can use `"image": "{{FIRST_FRAME}} [input]"` or a literal list such as `"frames": {"__value__": ["{{FIRST_FRAME}}", "{{LAST_FRAME}}"]}`.
+
 OpenTV checks the graph structure before uploading frames. If the file cannot be read or parsed, repair it and retry with the same MCP execution key. ComfyUI still validates the installed nodes and their inputs when the job is submitted.
 
 ## Interfaces
