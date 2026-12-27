@@ -47,8 +47,8 @@ function isFrameField(key: string, node: string) {
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
   for (const { class_type, inputs } of Object.values(graph)) {
-    // Built-in output nodes consume links, never uploaded filenames.
-    if (/^(?:SaveImage|PreviewImage|SaveVideo)$/i.test(class_type)) continue;
+    // These output nodes consume links, never uploaded filenames.
+    if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
       // ComfyUI interprets bare arrays as links. A literal list needs __value__.
       if (Array.isArray(value) || !isFrameField(key, class_type)) continue;
@@ -56,7 +56,7 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
-        for (const item of items) slots.add(item.replace(/^(?:\.[\\/])+/, '').replace(/ \[input\]$/, ''));
+        for (const item of items) slots.add(item.replace(/^(?:\.[\\/]+)+/, '').replace(/ \[input\]$/, ''));
       }
     }
   }

@@ -537,13 +537,15 @@ for (const engine of ['comfyui', 'freevideo']) {
       4: { class_type: 'SaveVideo', inputs: { filename: '{{FIRST_FRAME}}' } },
       5: { class_type: 'SaveImage', inputs: { image_name: '{{FIRST_FRAME}}', image_path: '{{FIRST_FRAME}}',
         frame_name: '{{FIRST_FRAME}}', image_file: '{{FIRST_FRAME}}' } },
+      6: { class_type: 'SaveAnimatedWEBP', inputs: { image_path: '{{FIRST_FRAME}}' } },
+      7: { class_type: 'VHS_VideoCombine', inputs: { image_name: '{{FIRST_FRAME}}' } },
     });
     await writeFile(file, graph('{{FIRST_FRAME}}', '{{LAST_FRAME}}'));
     await check();
     await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
     await assert.rejects(generate(), /LAST_FRAME/);
     await assert.rejects(check(), /LAST_FRAME/);
-    for (const invalid of ['old.png', '../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
+    for (const invalid of ['old.png', '../{{FIRST_FRAME}}', './/../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
       await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
       await assert.rejects(check(), /FIRST_FRAME/);
       await assert.rejects(generate(), /FIRST_FRAME/);
@@ -554,6 +556,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(requests, []);
     for (const [prefix, suffix] of [
       ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],
+      ['.//', ' [input]'], ['.\\\\.//', ''], ['.//.\\/', ' [input]'],
     ]) {
       await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, '{{REF_IMAGE_1}}'));
       await check();
