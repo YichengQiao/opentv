@@ -4,6 +4,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { ProjectStore } from '../server/projects/store.ts';
+import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { prepareComfyVideoWorkflow } from '../server/providers/comfy-workflow.ts';
 import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
@@ -26,7 +28,7 @@ async function fixture(t: TestContext, engine: string) {
   await writeFile(image, makeValidPng(255, 0, 0, 16, 16));
   await writeFile(lastImage, makeValidPng(0, 0, 255, 16, 16));
   const service = new ProviderService(join(dir, 'config.json'));
-  const providerId = 'local-minimax-h3', model = 'local/minimax-h3-fl2va', mode = 'first-last-frame';
+  const providerId = 'local-minimax-h3', model = 'local/minimax-h3-fl2va', mode = 'first-last-frame' as const;
   await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
     notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:8188' });
   const adapter = createWorkflowProviderAdapter(service);
@@ -37,7 +39,7 @@ async function fixture(t: TestContext, engine: string) {
   const run = (name = 'take.mp4') => service.generateVideo({ providerId, requiredProviderId: providerId, model, mode,
     prompt: 'shot', image, lastImage, saveToPath: join(dir, name) });
   const graph = (nodes: object) => { env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({ ...sources, ...nodes }); };
-  return { graph, run, check, dir, image, lastImage };
+  return { graph, run, check, dir, image, lastImage, service, providerId, model, mode };
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
@@ -149,6 +151,63 @@ for (const engine of ['comfyui', 'freevideo']) {
       assert.equal(await readFile(target, 'utf8'), 'previous');
       thumbnail = false;
     }
+  });
+
+  test(engine + ' saves a checked GIF on canvas only after confirming a generic thumbnail', async t => {
+    const { graph, run, dir, image, lastImage, service, providerId, model, mode } = await fixture(t, engine);
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    const first = await readFile(image), last = await readFile(lastImage);
+    const gif = execFileSync(ffmpeg, ['-v', 'error', '-f', 'image2pipe', '-framerate', '2', '-c:v', 'png',
+      '-i', 'pipe:0', '-f', 'gif', 'pipe:1'], { input: Buffer.concat([first, last]) });
+    const store = new ProjectStore(dir);
+    const { project, canvas } = await store.createProject({ name: 'Frames' });
+    const executor = new WorkflowExecutor(store, createWorkflowProviderAdapter(service));
+    const start = await store.saveAssetBuffer(project.id, { buffer: first, filename: 'a.png', kind: 'image', role: 'first_frame' });
+    const end = await store.saveAssetBuffer(project.id, { buffer: last, filename: 'b.png', kind: 'image', role: 'end_frame' });
+    const data = { providerId, model, mode, prompt: 'Shot', inputAssets: [start, end] };
+    const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
+    let gifFirst = false, result = 'thumbnail';
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') {
+        const animation = { gif: { gifs: [{ filename: 'take.gif' }] } };
+        const other = result === 'missing' ? {} : { save: { images: [{ filename: 'result' }] } };
+        return Response.json({ job: { outputs: gifFirst ? { ...animation, ...other } : { ...other, ...animation } } });
+      }
+      assert.equal(pathname, '/view');
+      if (searchParams.get('filename') === 'take.gif') return new Response(new Uint8Array(gif));
+      if (result === 'failed') return new Response(null, { status: 502 });
+      return new Response(result === 'empty' ? null : new Uint8Array(result === 'movie' ? VALID_MP4_BUFFER : first));
+    });
+    graph({ gif: animation('pair'), save });
+    for (gifFirst of [false, true]) {
+      const { node } = await store.addNode(project.id, canvas.id, { type: 'video', data });
+      await executor.runNode(project.id, canvas.id, node.id, { requiredProviderId: providerId });
+      const saved = (await store.getCanvas(project.id, canvas.id)).nodes.find(n => n.id === node.id)!;
+      assert.equal(saved.data.status, 'completed');
+      const assets = saved.data.outputAssets!;
+      assert.equal(assets.length, 1);
+      assert.match(assets[0].relativePath, /\.gif$/);
+      const path = await store.resolveAssetAbsolutePath(project.id, assets[0].relativePath);
+      assert.deepEqual(await readFile(path), gif);
+      const rgb: Buffer = execFileSync(ffmpeg, ['-v', 'error', '-i', path, '-fps_mode', 'passthrough', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']);
+      const size = 16 * 16 * 3;
+      assert.equal(rgb.length, 2 * size);
+      assert.ok(rgb[0] > 220 && rgb[2] < 35 && rgb[size] < 35 && rgb[size + 2] > 220);
+    }
+    const auto = () => service.generateVideo({ providerId, model, mode, image, lastImage, prompt: 'Shot' });
+    await assert.rejects(run('take.mp4'), { code: 'LOCAL_OUTPUT_INVALID' });
+    for (result of ['missing', 'empty', 'failed']) {
+      await assert.rejects(auto(), { code: 'LOCAL_OUTPUT_INVALID' });
+    }
+    result = 'movie';
+    assert.deepEqual((await auto()).outputs.map(file => file.mimeType), ['video/mp4', 'image/gif']);
+    result = 'thumbnail';
+    graph({ gif: animation('first'), save });
+    await assert.rejects(auto(), { code: 'LOCAL_OUTPUT_INVALID' });
   });
 
   test(engine + ' matches generic movies and thumbnails to their own inputs alongside previews', async t => {

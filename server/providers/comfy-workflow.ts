@@ -150,6 +150,7 @@ type FrameOutputs = {
   checked: Map<string, boolean>;
   requireMovie: boolean;
   confirmThumbnails?: Set<string>;
+  fallbackGifs?: Set<string>;
 };
 
 function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof frameLiterals>): OutputKind | undefined {
@@ -221,15 +222,22 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
   const group = kind && groups.get(kind);
   const primary = new Set(kind && valid(kind));
   let confirmThumbnails: Set<string> | undefined;
-  if (kind === 'generic' && primary.size && groups.has('temporaryMovie') && !groups.has('gif')) {
-    // Allow a temporary movie only after the saved outputs prove to be stills.
-    confirmThumbnails = new Set(primary);
-    for (const id of valid('temporaryMovie')) primary.add(id);
+  let fallbackGifs: Set<string> | undefined;
+  if (kind === 'generic' && primary.size) {
+    // With no fixed destination a saved GIF can be the only animation.
+    // Never use it to cover a missing movie or to fill an explicit movie path.
+    if (groups.has('gif') && frames.preferGif === undefined) {
+      fallbackGifs = new Set(valid('gif'));
+      confirmThumbnails = primary;
+    } else if (!groups.has('gif') && groups.has('temporaryMovie')) {
+      confirmThumbnails = new Set(primary);
+      for (const id of valid('temporaryMovie')) primary.add(id);
+    }
   }
   if (primary.size) {
     const requireMovie = kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' ||
       (kind === 'generic' && groups.size > 1);
-    return { primary, checked, requireMovie, confirmThumbnails };
+    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
@@ -279,7 +287,7 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
 // The download collector can skip a failed transfer. Match by history node,
 // never by the surviving file's position in the result array.
 export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
-  sources: Map<string, string>, preferGif: boolean) {
+  sources: Map<string, string>, preferGif: boolean, thumbnailsConfirmed: boolean) {
   const { checked, primary, requireMovie } = selection;
   // Some adapters return one result under a synthetic history key. Never
   // infer identity from a single survivor of a multi-output download.
@@ -287,11 +295,15 @@ export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], se
   const source = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? '';
   // Keep ancillary files in history order, but discard known stale movies.
   const files = outputs.filter(file => file.mimeType === 'image/gif' || checked.get(source(file)) !== false);
-  const index = files.findIndex(file => {
+  let index = files.findIndex(file => {
     const id = source(file);
     if (preferGif) return file.mimeType === 'image/gif' && primary.has(id);
     return primary.has(id) && (!requireMovie || file.mimeType.startsWith('video/'));
   });
+  if (index < 0 && thumbnailsConfirmed && selection.fallbackGifs) {
+    const gifs = selection.fallbackGifs;
+    index = files.findIndex(file => file.mimeType === 'image/gif' && gifs.has(source(file)));
+  }
   if (index < 0) throw Object.assign(new Error('Local generation completed without a matching frame output'), {
     code: 'LOCAL_OUTPUT_INVALID',
   });

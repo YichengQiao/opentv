@@ -199,8 +199,12 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
     || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
+export async function collectComfyOutputs(...args: Parameters<typeof collectComfyOutputBatch>) {
+  return (await collectComfyOutputBatch(...args)).outputs;
+}
+
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
-export async function collectComfyOutputs(
+export async function collectComfyOutputBatch(
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
   download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
   confirmThumbnails?: ReadonlySet<string>,
@@ -254,7 +258,7 @@ export async function collectComfyOutputs(
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed output would shift later ones.
       if (missingOutput) throw missingOutput;
-      return outputs;
+      return { outputs, thumbnailsConfirmed: !!confirmThumbnails?.size && !pending.size && !remaining };
     }
   }
   if (downloadError) throw downloadError;
