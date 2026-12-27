@@ -120,7 +120,7 @@ import { LOCAL_CODING_AGENT_PROVIDER_ID, parseLocalCodingAgentId } from '../../s
 import type { VideoOrderUpdate } from './media-recovery.ts';
 import { preflightSyncVideo, confirmedSyncRequest, assertLipsyncAudioSupport, canResolveCompatibleVideo, checkCompatibleLimits, checkProviderSupport, endpointChanged, isConfigured, localFallback, pinnedCompatibleVideo, sanitizeProviderForClient, withDefaultKey } from './provider-support.ts';
 import { localH3Model, routedH3Model } from './local-video-models.ts';
-import { saveLocalVideo } from './local-video-save.ts';
+import { saveLocalMedia } from './local-media-save.ts';
 import { unavailableLocalImage } from './local-image.ts';
 import { localFailure } from './local-diagnostics.ts';
 import { generateLocalAgentText } from './local-agent-text.ts';
@@ -2855,15 +2855,14 @@ export class ProviderService {
 
     if (local) {
       const res = await generateLocalImage(local);
-      const outputs = await saveOutputIfRequested(res.outputs, req.saveToPath);
-      return {
+      return saveLocalMedia({
         imageEdited: Boolean(local.referenceImages?.length),
         modelId: model.id,
         providerId: provider.id,
         predictionId: res.predictionId,
         estimatedCostUsd: 0,
-        outputs,
-      };
+        outputs: res.outputs,
+      }, req.saveToPath);
     }
 
     throw new Error(`Provider "${provider.id}" does not support image generation.`);
@@ -3086,7 +3085,7 @@ export class ProviderService {
         signal: req.signal,
         onProgress: req.onProgress,
       });
-      return saveLocalVideo({
+      return saveLocalMedia({
         ...res, modelId: model.id, providerId: provider.id, estimatedCostUsd: 0,
       }, req.saveToPath, cleanup);
     }
