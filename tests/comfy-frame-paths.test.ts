@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { resolveMediaBinaries } from '../server/media/ffmpeg.ts';
 import { prepareComfyVideoWorkflow } from '../server/providers/comfy-workflow.ts';
 import { generateLocalVideo } from '../server/providers/local-video.ts';
+import { createWorkflowProviderAdapter, ProviderService } from '../server/providers/store.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 
@@ -104,7 +107,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       prompt: 'shot', mode: 'first-last-frame' as const, image, lastImage };
     const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
     for (const [output, field] of [['SaveVideo', 'video'], ['SaveVideo', 'images'], ['VHS_VideoCombine', 'images'],
-      ['SaveAnimatedWEBP', 'images']]) {
+      ['SaveWEBM', 'images'], ['SaveAnimatedWEBP', 'images']]) {
       const graph = (end: string, sink = output) => JSON.stringify({
         first: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
         last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
@@ -119,6 +122,102 @@ for (const engine of ['comfyui', 'freevideo']) {
       await check(graph('last'));
       await check(graph('last', 'CustomMovieOutput'));
       await assert.rejects(check(graph('frames')), /LAST_FRAME/);
+    }
+    assert.equal(fetch.mock.callCount(), 0);
+  });
+
+  test(engine + ' saves both selected WebM frames alongside a first-frame animated preview', async t => {
+    const env = isolateLocalWorkflows(t);
+    const dir = await mkdtemp(join(tmpdir(), 'frame-webm-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    const image = join(dir, 'red.png'), lastImage = join(dir, 'blue.png'), saveToPath = join(dir, 'shot.webm');
+    await writeFile(image, makeValidPng(255, 0, 0, 16, 16));
+    await writeFile(lastImage, makeValidPng(0, 0, 255, 16, 16));
+    const service = new ProviderService(join(dir, 'config.json'));
+    const providerId = 'local-minimax-h3', model = 'local/minimax-h3-fl2va', mode = 'first-last-frame';
+    await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+      notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:8188' });
+    const adapter = createWorkflowProviderAdapter(service);
+    const check = () => adapter.validateMediaBindings([{
+      id: 'shot', type: 'video', position: { x: 0, y: 0 },
+      data: { label: 'Shot', nodeType: 'video', status: 'idle', model, mode, providerId },
+    }], undefined, new Map([['shot', { mode, videoInputs: { image, lastImage, referenceImages: [] } }]]), true);
+    const run = () => service.generateVideo({ providerId, requiredProviderId: providerId, model, mode,
+      prompt: 'shot', image, lastImage, saveToPath });
+    env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
+      start: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+      end: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+      pair: { class_type: 'ImageBatch', inputs: { image1: ['start', 0], image2: ['end', 0] } },
+      movie: { class_type: 'SaveWEBM', inputs: { images: ['pair', 0], codec: 'vp9', fps: 2, crf: 20, filename_prefix: 'shot' } },
+      preview: { class_type: 'SaveAnimatedWEBP', inputs: { images: ['start', 0] } },
+    });
+    const uploads = new Map<string, Buffer>();
+    let movie: Buffer;
+    t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+      switch (new URL(url).pathname) {
+        case '/upload/image': {
+          const name = 'upload-' + uploads.size + '.png';
+          const png = (init.body as FormData).get('image') as File;
+          uploads.set(name, Buffer.from(await png.arrayBuffer()));
+          return Response.json({ name });
+        }
+        case '/prompt': {
+          // Encode only the uploaded bytes reachable from the submitted movie.
+          const graph = JSON.parse(String(init.body)).prompt;
+          assert.deepEqual(graph.preview.inputs.images, ['start', 0]);
+          const pair = graph[graph.movie.inputs.images[0]].inputs;
+          const frames = [pair.image1, pair.image2].map(([id]) => uploads.get(graph[id].inputs.image)!);
+          movie = execFileSync(ffmpeg, ['-v', 'error', '-f', 'image2pipe', '-framerate', '2', '-c:v', 'png',
+            '-i', 'pipe:0', '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuv420p', '-f', 'webm', 'pipe:1'], { input: Buffer.concat(frames) });
+          return Response.json({ prompt_id: 'job' });
+        }
+        case '/history/job': return Response.json({ job: { outputs: { movie: { images: [{ filename: 'shot.webm' }] } } } });
+        case '/view': return new Response(new Uint8Array(movie), { headers: { 'Content-Type': 'video/webm' } });
+        default: throw new Error('Unexpected route');
+      }
+    });
+    await check();
+    await run();
+    assert.equal(uploads.size, 2);
+    const frames = execFileSync(ffmpeg, ['-v', 'error', '-i', saveToPath, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']);
+    const size = 16 * 16 * 3;
+    assert.equal(frames.length, 2 * size);
+    assert.ok(frames[0] > 240 && frames[2] < 15, 'red first frame');
+    assert.ok(frames[size] < 15 && frames[size + 2] > 240, 'blue last frame');
+  });
+
+  test(engine + ' rejects a stale movie even if the new last frame reaches a preview', async t => {
+    isolateLocalWorkflows(t);
+    const image = makeValidPng(), lastImage = makeValidPng(0, 0, 255);
+    const opts = { notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:8188', model: 'local/minimax-h3-fl2va',
+      prompt: 'shot', mode: 'first-last-frame' as const, image, lastImage };
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
+    for (const save of [
+      { class_type: 'SaveWEBM', inputs: { images: ['frames', 0] } },
+      { class_type: 'SaveVideo', inputs: { video: ['movie', 0] } },
+      { class_type: 'VHS_VideoCombine', inputs: { images: ['frames', 0], save_output: true } },
+    ]) {
+      for (const preview of [
+        { class_type: 'SaveAnimatedWEBP', inputs: { images: ['selected', 0] } },
+        { class_type: 'VHS_VideoCombine', inputs: { images: ['selected', 0], save_output: false } },
+        { class_type: 'VHS_VideoCombine', inputs: { images: ['selected', 0], format: 'image/gif' } },
+      ]) {
+        const sources = {
+          first: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+          last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+          stale: { class_type: 'LoadImage', inputs: { image: 'old.png' } },
+          selected: { class_type: 'ImageBatch', inputs: { image1: ['first', 0], image2: ['last', 0] } },
+          frames: { class_type: 'ImageBatch', inputs: { image1: ['first', 0], image2: ['stale', 0] } },
+          movie: { class_type: 'CreateVideo', inputs: { images: ['frames', 0] } },
+        };
+        const graph = JSON.stringify({ ...sources, save, preview });
+        // The same preview is usable when it is the only output.
+        await prepareComfyVideoWorkflow(JSON.stringify({ ...sources, preview }), 0, undefined, { image, lastImage });
+        await assert.rejects(prepareComfyVideoWorkflow(graph, 0, undefined, { image, lastImage }), /LAST_FRAME/);
+        await assert.rejects(generateLocalVideo(opts, { OPENTV_LOCAL_H3_WORKFLOW: graph }), /LAST_FRAME/);
+      }
     }
     assert.equal(fetch.mock.callCount(), 0);
   });

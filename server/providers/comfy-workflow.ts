@@ -117,21 +117,31 @@ function frameLiterals(graph: Graph) {
 // A loader used only by a preview cannot supply a frame to the saved movie.
 // Start from the media link, ignoring the output's filename and other settings.
 function videoDependencies(graph: Graph) {
-  const connected = new Set<ComfyNode>();
-  function follow(link: unknown) {
+  const movies = new Set<ComfyNode>();
+  const animations = new Set<ComfyNode>();
+  const temporary = new Set<ComfyNode>();
+  function follow(nodes: Set<ComfyNode>, link: unknown) {
     if (!Array.isArray(link) || link.length !== 2) return;
     const [id, slot] = link;
     if (typeof id === 'string' && Object.hasOwn(graph, id) && Number.isInteger(slot) && slot >= 0) {
-      connected.add(graph[id]);
+      nodes.add(graph[id]);
     }
   }
   for (const { class_type, inputs } of Object.values(graph)) {
-    if (class_type === 'SaveVideo') follow(inputs.video ?? inputs.images);
-    else if (/^(?:VHS_VideoCombine|SaveAnimated(?:WEBP|PNG|GIF))$/.test(class_type)) follow(inputs.images);
+    if (class_type === 'SaveVideo') follow(movies, inputs.video ?? inputs.images);
+    else if (class_type === 'SaveWEBM') follow(movies, inputs.images);
+    else if (class_type === 'VHS_VideoCombine') {
+      const animated = typeof inputs.format === 'string' && inputs.format.startsWith('image/');
+      const target = inputs.save_output === false ? temporary : animated ? animations : movies;
+      follow(target, inputs.images);
+    } else if (/^SaveAnimated(?:WEBP|PNG|GIF)$/.test(class_type)) follow(animations, inputs.images);
   }
+  // An animation or temporary preview can be the only output. When a movie
+  // is also saved, its frame inputs must not come from a separate preview.
+  const connected = movies.size ? movies : animations.size ? animations : temporary;
   // Set iteration visits newly discovered nodes once, including in cyclic graphs.
   for (const node of connected) {
-    for (const value of Object.values(node.inputs)) follow(value);
+    for (const value of Object.values(node.inputs)) follow(connected, value);
   }
   // Custom output nodes may not expose a recognizable media link.
   return connected.size ? connected : Object.values(graph);
@@ -144,7 +154,7 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
     // A string only counts at its destination, under that loader's path rules.
     if (stringNodes.has(class_type)) continue;
     // These output nodes consume links, never uploaded filenames.
-    if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
+    if (/^(?:SaveImage|PreviewImage|SaveVideo|SaveWEBM|SaveAnimated(?:WEBP|PNG|GIF)|VHS_VideoCombine)$/i.test(class_type)) continue;
     for (const [key, value] of Object.entries(inputs)) {
       if (!isFrameField(key, class_type)) continue;
       const literal = frameLiteral(value);
