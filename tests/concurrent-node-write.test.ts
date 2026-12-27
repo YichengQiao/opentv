@@ -204,6 +204,38 @@ for (const timing of ['before readback', 'between calls']) {
   });
 }
 
+test('a creator starting a run and dragging the shot does not add it to the agent receipt', async t => {
+  const { ids, store, receipts, update } = await setupReceiptTurn(t);
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const executor = new WorkflowExecutor(store, {
+    async generateImage() {
+      started.resolve();
+      await release.promise;
+      return { model: 'mock-image', outputs: [{ buffer: VALID_PNG_BUFFER, mimeType: 'image/png' }] };
+    },
+    async generateText() { throw new Error('unexpected text call'); },
+    async generateVideo() { throw new Error('unexpected video call'); },
+    async generateAudio() { throw new Error('unexpected audio call'); },
+  });
+  assert.ok(!(await update('shot-1', { prompt: 'first' })).isError);
+  const position = { x: 212, y: 119 };
+  const run = executor.runNode(...ids, 'shot-2');
+  try {
+    await Promise.race([started.promise, run.then(() => assert.fail('expected image generation'))]);
+    await store.updateNode(...ids, 'shot-2', { position });
+    assert.ok(!(await update('shot-1', { prompt: 'second' })).isError);
+    assert.equal((await store.getCanvas(...ids)).nodes[1].data.status, 'running');
+  } finally {
+    release.resolve();
+    await run;
+  }
+  const shot = (await store.getCanvas(...ids)).nodes[1];
+  assert.deepEqual(shot.position, position);
+  assert.equal(shot.data.outputAssets?.length, 1);
+  assert.deepEqual(receipts[1].changes?.updated, ['shot-1']);
+});
+
 test('a creator resize keeps a prior agent move in the receipt until the creator moves that node', async t => {
   const { ids, store, receipts, update } = await setupReceiptTurn(t);
   const position = { x: 510, y: 310 };

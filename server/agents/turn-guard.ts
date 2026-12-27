@@ -7,6 +7,7 @@ import { computeStructuralCanvasRevision } from '../projects/canvas-revision.ts'
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { RequestTrackingContext } from '../tracking.ts';
 import type { RunNodeOptions } from '../workflows/executor.ts';
+import { transientExecutionKeys } from '../workflows/node-status.ts';
 import { TurnProgress } from './turn-progress.ts';
 
 export { computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
@@ -78,8 +79,8 @@ export function isConflictBlockedTool(name: string): boolean {
 
 type EditHistory = { before: CanvasDocument; after: CanvasDocument };
 
-// Keep the turn's net edits, but account for layout changes made between our writes
-// on the comparison side only. Never change the canvas used for revision checks.
+// Layout and execution state may change between writes without blocking this turn.
+// Rebase those changes only for the receipt. Never mutate the revision snapshots.
 function receiptBaseline(history: EditHistory | undefined, current: CanvasDocument): CanvasDocument {
   if (!history) return current;
   const { before, after } = history;
@@ -97,6 +98,12 @@ function receiptBaseline(history: EditHistory | undefined, current: CanvasDocume
       if (last[key] === next[key]) continue;
       if (next[key] === undefined) delete base[key];
       else base[key] = next[key];
+    }
+    for (const key of transientExecutionKeys) {
+      if (isDeepStrictEqual(last.data[key], next.data[key])) continue;
+      if (base.data === node.data) base.data = { ...node.data };
+      if (next.data[key] === undefined) delete base.data[key];
+      else base.data[key] = next.data[key];
     }
     return base;
   });
