@@ -242,10 +242,16 @@ function hasReportedError(value: unknown) {
   return Boolean(value);
 }
 
+function isJsonScalar(buffer: Buffer) {
+  if (buffer.length > 512) return false;
+  const text = buffer.toString('utf8').trim();
+  return /^(?:true|false|null|".*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/.test(text);
+}
+
 function isMetadata(value: unknown) {
-  // A node can export a seed or an empty negative prompt on its own.
+  // Custom nodes export optional settings directly. A bare false differs from {"success":false}.
+  if (value === null || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value) && !isFailureHeading(String(value));
-  if (value == null || (typeof value !== 'object' && typeof value !== 'string')) return false;
   return (Array.isArray(value) ? value : [value]).every(entry => {
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim());
     if (entry?.success === false) return false;
@@ -379,11 +385,9 @@ export async function collectComfyOutputs(
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
         const buffer = await readLocalOutputBytes(response, checkSlot ? undefined : prefix => {
-          // A short read may end before a signature can disprove a stale image/video label.
-          const kind = classifyDroppedFile(filename)?.assetKind;
-          const ambiguous = kind === (image ? 'video' : 'image') || outputLabel(type, !image);
-          checkSlot = !!matchingComfyMime(prefix, null, '', image)
-            || (ambiguous && !matchingComfyMime(prefix, null, '', !image));
+          // Until the bytes identify another media kind, even a sidecar name can hide a lost slot.
+          const signature = comfyOutputMime(prefix, null, '');
+          checkSlot = !signature || outputLabel(signature, image);
         });
         file = { buffer, header, sourceUrl };
       } catch (error) {
@@ -395,7 +399,9 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
-      const mimeType = matchingComfyMime(buffer, header, filename, image);
+      // A file extension or video header must not turn a standalone JSON value into a clip.
+      const scalar = !image && isJsonScalar(buffer);
+      const mimeType = scalar ? undefined : matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image) {
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
@@ -410,14 +416,14 @@ export async function collectComfyOutputs(
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
         || matchingComfyMime(Buffer.from([0]), header, '', image);
-      if (!declared && matchingComfyMime(buffer, header, filename, !image)) continue;
+      if (!scalar && !declared && matchingComfyMime(buffer, header, filename, !image)) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
       if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
       // Untyped placeholder nodes can precede the first clip. Explicit outputs and
       // previews, or a broken entry after a clip, must keep their batch position.
-      if (!image && checkSlot && (outputs.length || item.type === 'output' || item.type === 'temp')) missingOutput ??= error;
+      if (!image && checkSlot && (scalar || outputs.length || item.type === 'output' || item.type === 'temp')) missingOutput ??= error;
     }
     if (outputs.length) {
       // The saver numbers files by position. Never compact a partially downloaded batch.

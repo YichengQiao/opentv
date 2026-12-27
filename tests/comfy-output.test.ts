@@ -362,6 +362,12 @@ for (const engine of ['comfyui', 'freevideo']) {
     for (const bad of [
       ['take.mp4', json, 'application/json'],
       ['take.mp4', Buffer.from('123456789'), 'application/json'],
+      ['take.mp4', Buffer.from('true'), 'application/json'],
+      ['middle', Buffer.from('false'), 'video/mp4'],
+      ['take.mp4', Buffer.from('null'), 'application/octet-stream'],
+      ['middle', Buffer.from('false'), undefined, 200, 'output', 'video/mp4'],
+      ['middle', Buffer.from('{"success":false}'), 'application/json'],
+      ['middle', Buffer.from('nul'), 'application/json'],
       ['middle', Buffer.from('""'), 'application/octet-stream', 200, 'output', 'video/mp4'],
       ['middle', Buffer.from('404'), 'application/json'],
       ['middle', Buffer.from('503'), 'application/octet-stream'],
@@ -424,6 +430,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }),
         { code: 'LOCAL_OUTPUT_INVALID' }, bad[0] + ' ' + bad[2]);
     }
+    const first = await workflow(t, [['first.mp4', Buffer.from('null')], ['last.mp4', mp4]]);
+    await assert.rejects(generateLocalVideo({ ...first, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
     // A misleading text label cannot turn a real MP4 into a prompt.
     const opts = await workflow(t, [['first.mp4', mp4], ['middle', VALID_MP4_BUFFER, 'text/plain'], ['last.mp4', mp4]]);
     const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
@@ -527,7 +535,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['seed-' + i + ['', '.metadata', '.bin'][i % 3], Buffer.from('{"seed":42}'), type]);
     metadata.push(['prompts', Buffer.from('["day",""]'), 'application/json']);
     for (const [i, type] of ['application/json', 'application/octet-stream', undefined].entries()) {
-      metadata.push(['seed' + i, Buffer.from('123456789'), type], ['negative' + i, Buffer.from('""'), type]);
+      for (const [j, value] of [123456789, '', true, false, null].entries()) {
+        metadata.push(['setting-' + i + '-' + j, Buffer.from(JSON.stringify(value)), type]);
+      }
     }
     metadata.push(['night', Buffer.from('File not found on a neon sign'), 'text/plain'],
       ['title', Buffer.from('{"detail":"Permission denied by the king"}'), 'application/json'],
@@ -636,9 +646,9 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
-  for (const image of [true, false]) {
+  for (const [image, stale] of [[true, '1.mp4'], [false, '1.png'], [false, '1.json'], [false, '1.npz']] as const) {
     const ext = image ? '.png' : '.mp4';
-    it(engine + ' preserves the middle ' + ext + ' slot even when the filename is stale', async t => {
+    it(engine + ' preserves the middle ' + ext + ' slot when the filename is ' + stale, async t => {
       const dir = await mkdtemp(join(tmpdir(), 'comfy-label-'));
       t.after(() => rm(dir, { recursive: true, force: true }));
       const paths = ['take', 'take-2', 'take-3'].map(name => join(dir, name + ext));
@@ -649,7 +659,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       const read = () => Promise.all(paths.map(path => readFile(path)));
       const files: Candidate[] = incoming.map((body, i) => [i + ext, body]);
       const middle = files[1];
-      middle[0] = image ? '1.mp4' : '1.png';
+      middle[0] = stale;
       const { baseUrl } = await workflow(t, files);
       const service = new ProviderService(join(dir, 'config.json'));
       const providerId = 'local-minimax-h3';
