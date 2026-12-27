@@ -249,6 +249,18 @@ function isMetadata(value: unknown) {
     && entry?.status !== 'failed' && entry?.status !== 'error');
 }
 
+// Proxies can send an error as HTTP 200. Check the whole heading before
+// treating a status number or the word "Error" at the start of a prompt as a failure.
+function isFailureHeading(text: string) {
+  const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
+  const message = heading.replace(/^error\s+/, '');
+  const reason = message.replace(/^[45]\d\d(?:\s+|$)/, '');
+  if (httpErrors.has(reason) || (message !== reason && (!reason || reason.startsWith('- ')))) return true;
+  if (/^error(?:$|[.!]|\s+-\s)/.test(heading)) return true;
+  if (message !== heading && /^(?:occurred|while|loading|processing|rendering|generating|downloading|saving|fetching)\b/.test(reason)) return true;
+  return /^(?:(?:render|generation|request) failed|not found|access denied|(?:server|internal|http) error)\b/.test(reason);
+}
+
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
@@ -280,14 +292,8 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
       return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
     }
-    // A proxy may return a reason phrase with HTTP 200. Match the heading
-    // without treating "Locked camera", [shot] or <lora:...> as errors.
-    const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
-    // A number alone can be a status, but "400 ISO film photo" is a prompt.
-    const reason = heading.replace(/^[45]\d\d(?:\s+|$)/, '');
-    if ((heading && !reason) || httpErrors.has(reason)) return false;
-    return !/^http\/[\d.]+\s+[45]\d\d\b/i.test(text) && !/^(?:<!doctype|<html\b|<error\b)/i.test(text)
-      && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|(?:[45]\d\d\s+)?(?:server|internal|http) error\b)/i.test(text);
+    if (/^(?:<!doctype|<html\b|<error\b|http\/[\d.]+\s+[45]\d\d\b)/i.test(text)) return false;
+    return !isFailureHeading(text);
   } catch (error) {
     // Invalid UTF-8 or structured data cannot establish that the candidate is a document.
     if (error instanceof TypeError || error instanceof SyntaxError || error instanceof ReferenceError) return false;
