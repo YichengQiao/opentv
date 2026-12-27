@@ -55,6 +55,30 @@ const h3 = { MiniMaxH3Loader: {}, MiniMaxH3Sampler: { output: ['IMAGE'] } };
 
 const framesOnly = { FreeVideoGenerate: { output: ['IMAGE'] } };
 const direct = { FreeVideoMiniMaxH3: { output: ['AUDIO', 'VIDEO'] } };
+for (const listed of [true, false]) {
+  test('prefers declared frame inputs with ' + (listed ? 'matching checkpoints' : 'free-text model fields'), async t => {
+    const model = listed ? [['MiniMax-H3-FL2VA']] : ['STRING'];
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model, prompt: ['STRING'] } } },
+      MiniMaxH3Loader: { input: { required: { model_name: model } } },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { optional: { first_frame: ['IMAGE'], last_frame: ['IMAGE'] } } },
+    }, 'comfyui', '', [VALID_PNG_BUFFER, Buffer.from(VALID_PNG_BUFFER)]);
+    assert.equal(graph[4].class_type, 'MiniMaxH3Sampler');
+    assert.deepEqual(graph[4].inputs.first_frame, ['1', 0]);
+    assert.deepEqual(graph[4].inputs.last_frame, ['2', 0]);
+  });
+}
+
+test('keeps a legacy generator when no node advertises frame inputs', async t => {
+  const graph = await submit(t, {
+    LoadImage: {}, SaveVideo, ...direct,
+    MiniMaxH3Generate: { output: ['VIDEO'] },
+  }, 'freevideo', '', [VALID_PNG_BUFFER]);
+  assert.equal(graph[2].class_type, 'FreeVideoMiniMaxH3');
+  assert.deepEqual(graph[2].inputs.first_frame, ['1', 0]);
+});
+
 for (const engine of ['comfyui', 'freevideo']) {
   test(engine + ' keeps both frames when a matching sampler only takes the first', async t => {
     const first = { first_frame: ['IMAGE'] };

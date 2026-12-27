@@ -125,7 +125,7 @@ type ImageInputs = Record<typeof imageSlots[number], boolean>;
 function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: ImageInputs) {
   const field = (name: string) => input?.required?.[name] ?? input?.optional?.[name];
   // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
-  if (!imageSlots.some(field)) return;
+  if (!imageSlots.some(field)) return !imageSlots.some(name => images[name]);
   for (const name of imageSlots) {
     const type = field(name)?.[0];
     const acceptsImage = typeof type === 'string' && type.split(',').some(t => ['IMAGE', '*'].includes(t.trim()));
@@ -133,6 +133,7 @@ function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: Image
       throw new LocalVideoError('invalid_request', undefined, name);
     }
   }
+  return true;
 }
 
 export async function comfyVideoPlan(base: string, headers: Record<string, string>, model: string, images?: ImageInputs, signal?: AbortSignal) {
@@ -150,22 +151,24 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   // Keep the existing preference, but check the other graphs before reporting a missing node.
   // Only plan against this catalog. Never retry a submitted job.
   let firstError: LocalVideoError | undefined;
-  let unconfirmed: ReturnType<typeof planGenerator>['plan'] | undefined;
+  let best: ReturnType<typeof planGenerator> | undefined;
   const nodes = complete ? catalog as ComfyObjectInfo : undefined;
   for (const freeVideoNode of generators) {
     try {
-      const { plan, choices } = planGenerator(nodes, freeVideoNode, model, images);
-      if (!model || choices?.includes(plan.checkpoint)) return plan;
+      const candidate = planGenerator(nodes, freeVideoNode, model, images);
+      if (!model || (candidate.listed && candidate.inputsKnown)) return candidate.plan;
       // Never switch to an unlisted dropdown value or guess a missing checkpoint.
-      if (firstError && (choices || firstError.code === 'local_video_engine_not_ready')) continue;
-      // Preserve the original alias as a last resort on older servers.
-      unconfirmed ??= plan;
+      if (!candidate.listed && candidate.choices && (best || firstError)) continue;
+      if (!candidate.listed && firstError?.code === 'local_video_engine_not_ready') continue;
+      // Prefer a confirmed checkpoint. Within the same tier, prefer explicit image slots, then catalog order.
+      if (!best || (candidate.listed && !best.listed) ||
+        (candidate.listed === best.listed && candidate.inputsKnown && !best.inputsKnown)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
       firstError ??= error;
     }
   }
-  if (unconfirmed) return unconfirmed;
+  if (best) return best.plan;
   throw firstError;
 }
 
@@ -181,8 +184,8 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
     if (images && Object.values(images).some(Boolean)) required.push('LoadImage');
     const missing = required.filter(key => !catalog[key]);
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
-    if (images) checkImageInputs(catalog[generator].input, images);
   }
+  const inputsKnown = !images || checkImageInputs(catalog?.[generator]?.input, images);
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');
   if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');
@@ -190,7 +193,7 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   const choices = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
   const checkpoint = (choices && resolveVideoModel(choices, model, true)) ?? fallback;
-  return { plan: { freeVideoNode, output, checkpoint }, choices };
+  return { plan: { freeVideoNode, output, checkpoint }, choices, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
