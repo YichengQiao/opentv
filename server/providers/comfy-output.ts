@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
+import { detectOggContainer } from '../media/validate-media.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
@@ -175,6 +176,38 @@ const extraSidecars = new Set([
   '.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent',
 ]);
 
+// A video can start with an audio stream. Only skip an Ogg as a sidecar when
+// every logical stream starts with a known audio codec and reaches its end.
+function isAudioOnlyOgg(buf: Buffer): boolean {
+  if (buf.toString('latin1', 0, 4) !== 'OggS') return false;
+  const open = new Set<number>();
+  for (let start = 0; start < buf.length;) {
+    if (start + 27 > buf.length || buf.toString('latin1', start, start + 4) !== 'OggS' || buf[start + 4] !== 0) return false;
+    const flags = buf[start + 5]!;
+    const serial = buf.readUInt32LE(start + 14);
+    const payload = start + 27 + buf[start + 26]!;
+    if (payload > buf.length) return false;
+    let end = payload;
+    for (let i = start + 27; i < payload; i++) end += buf[i]!;
+    if (end > buf.length) return false;
+    if (flags & 2) {
+      if (open.has(serial) || detectOggContainer(buf.subarray(start, end), end - start) !== 'audio') return false;
+      open.add(serial);
+    } else if (!open.has(serial)) return false;
+    if (flags & 4) open.delete(serial);
+    start = end;
+  }
+  return open.size === 0;
+}
+
+function isZipSidecar(buffer: Buffer, header: string | null, filename: string) {
+  const type = header?.split(';')[0].trim().toLowerCase();
+  if (type !== 'application/zip' && type !== 'application/x-zip-compressed' && !/\.zip$/i.test(filename)) return false;
+  // A file entry or an empty archive. Never rely on the label alone.
+  const signature = buffer.toString('latin1', 0, 4);
+  return buffer.length >= 22 && (signature === 'PK\x03\x04' || signature === 'PK\x05\x06');
+}
+
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
   const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
@@ -229,6 +262,8 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
+      // Only classify complete bodies. A partial video can start with an audio page.
+      if (!image && (isAudioOnlyOgg(buffer) || isZipSidecar(buffer, header, filename))) continue;
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType) {
         outputs.push({ buffer, mimeType, sourceUrl });

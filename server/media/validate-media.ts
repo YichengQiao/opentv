@@ -475,7 +475,7 @@ function hasValidEbmlHeader(buf: Buffer, totalSize: number): boolean {
     || bufferIncludesBytes(buf, EBML_SEGMENT_BYTES);
 }
 
-function detectOggContainer(
+export function detectOggContainer(
   buf: Buffer,
   totalSize: number,
 ): 'video' | 'audio' | 'corrupt' | undefined {
