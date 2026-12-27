@@ -545,7 +545,8 @@ for (const engine of ['comfyui', 'freevideo']) {
     await writeFile(file, graph('{{FIRST_FRAME}}', 'old.png'));
     await assert.rejects(generate(), /LAST_FRAME/);
     await assert.rejects(check(), /LAST_FRAME/);
-    for (const invalid of ['old.png', '../{{FIRST_FRAME}}', './/../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}', ['{{FIRST_FRAME}}']]) {
+    for (const invalid of ['old.png', '../{{FIRST_FRAME}}', './/../{{FIRST_FRAME}}', 'caption {{FIRST_FRAME}}',
+      ['{{FIRST_FRAME}}'], 'old/{{FIRST_FRAME}}', './old/{{FIRST_FRAME}} [input]']) {
       await writeFile(file, graph(invalid, '{{LAST_FRAME}}'));
       await assert.rejects(check(), /FIRST_FRAME/);
       await assert.rejects(generate(), /FIRST_FRAME/);
@@ -555,20 +556,22 @@ for (const engine of ['comfyui', 'freevideo']) {
     await assert.rejects(generate(), /LAST_FRAME/);
     const folder = dir + '/input folder/';
     for (const invalid of [folder + '../{{FIRST_FRAME}}', folder + 'old-{{FIRST_FRAME}}', 'text ' + folder + '{{FIRST_FRAME}}',
-      'https://host/{{FIRST_FRAME}}', 'input/../{{FIRST_FRAME}}', '.\\input\\..\\{{FIRST_FRAME}}', 'input/old-{{FIRST_FRAME}}', 'input/{{FIRST_FRAME}}.png']) {
+      'https://host/{{FIRST_FRAME}}', 'input/../{{FIRST_FRAME}}', '.\\input\\..\\{{FIRST_FRAME}}', 'input/old-{{FIRST_FRAME}}',
+      'input/{{FIRST_FRAME}}.png', ' "input/../{{FIRST_FRAME}}" ', '"input/{{FIRST_FRAME}}.png"']) {
       await writeFile(file, graph(invalid, '{{LAST_FRAME}}', 'VHS_LoadImagePath'));
       await assert.rejects(check(), /FIRST_FRAME/);
       await assert.rejects(generate(), /FIRST_FRAME/);
     }
     assert.deepEqual(requests, []);
-    for (const prefix of [folder, 'input/', './input/', '.\\input\\', 'ComfyUI/input folder/']) {
-      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}', prefix + '{{LAST_FRAME}}', 'VHS_LoadImagePath'));
+    for (const [prefix, suffix] of [[folder, ''], ['input/', ''], ['./input/', ''], ['.\\input\\', ''],
+      ['ComfyUI/input folder/', ''], ['"input/', '"'], [' "' + folder, '" '], ['input/', ' \t']]) {
+      await writeFile(file, graph(prefix + '{{FIRST_FRAME}}' + suffix, prefix + '{{LAST_FRAME}}' + suffix, 'VHS_LoadImagePath'));
       await check();
       await generate();
       assert.deepEqual(uploads.splice(0), [first, last]);
       const paths = prompts.shift() as Record<string, { inputs: { image: string } }>;
-      assert.equal(paths['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png');
-      assert.equal(paths['2'].inputs.image, prefix + 'inputs/ref (1).png');
+      assert.equal(paths['1'].inputs.image, prefix + 'inputs/start "{{LAST_FRAME}}".png' + suffix);
+      assert.equal(paths['2'].inputs.image, prefix + 'inputs/ref (1).png' + suffix);
     }
     for (const [prefix, suffix] of [
       ['./', ''], ['./', ' [input]'], ['.\\', ''], ['.\\', ' [input]'], ['./.\\./', ' [input]'],

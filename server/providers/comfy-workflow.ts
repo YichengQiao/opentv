@@ -45,8 +45,13 @@ function isFrameField(key: string, node: string) {
   return /^(?:frames?|(?:frame)?images?)(?:paths?|list|files?|names?)?$/.test(input);
 }
 
-function frameSlot(value: string) {
+function frameSlot(value: string, node: string) {
+  // VideoHelperSuite strips pasted whitespace and double quotes before lookup.
+  if (node === 'VHS_LoadImagePath') value = value.trim().replace(/^"|"$/g, '');
   const path = value.replace(/ \[input\]$/, '');
+  // LoadImage is already relative to the input directory. An extra folder
+  // could silently select an older image with the same assigned filename.
+  if (node === 'LoadImage') return path.replace(/^(?:\.[\\/]+)+/, '');
   // Compare only the filename. Resolving the path on the Studio host would
   // lose parent segments and use the wrong working directory for remote engines.
   const parts = path.split(/[\\/]/);
@@ -70,7 +75,7 @@ function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = []
       const items = Array.isArray(literal) ? literal : [literal];
       if (items.every(item => typeof item === 'string')) {
         // Normalize for comparison only. Binding preserves the loader's path and annotation.
-        for (const item of items) slots.add(frameSlot(item));
+        for (const item of items) slots.add(frameSlot(item, class_type));
       }
     }
   }
