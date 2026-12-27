@@ -66,7 +66,7 @@ function frameSlot(value: string, node: string) {
   return filename;
 }
 
-const stringNodes = new Set(['PrimitiveString', 'PrimitiveStringMultiline', 'StringConcatenate']);
+const stringNodes = new Set(['PrimitiveString', 'PrimitiveStringMultiline', 'StringConcatenate', 'StringTrim']);
 
 function frameLiterals(graph: Graph) {
   // Only follow output zero of known string nodes. An in-progress lookup
@@ -96,6 +96,17 @@ function frameLiterals(graph: Graph) {
       if (a !== undefined && b !== undefined && delimiter !== undefined && a.length + b.length + delimiter.length <= 32768) {
         result = a + delimiter + b;
       }
+    } else if (node.class_type === 'StringTrim') {
+      const text = read(inputs.string, depth + 1);
+      const mode = read(inputs.mode, depth + 1);
+      if (text !== undefined && (mode === 'Both' || mode === 'Left' || mode === 'Right')) {
+        // Python str.strip includes the ASCII separators and leaves a BOM intact.
+        const whitespace = /[\p{White_Space}\x1c-\x1f]/u;
+        let start = 0, end = text.length;
+        if (mode !== 'Right') while (start < end && whitespace.test(text[start])) start++;
+        if (mode !== 'Left') while (end > start && whitespace.test(text[end - 1])) end--;
+        result = text.slice(start, end);
+      }
     } else result = read(inputs.value, depth + 1);
     cache.set(id, result);
     return result;
@@ -103,10 +114,33 @@ function frameLiterals(graph: Graph) {
   return (value: unknown) => Array.isArray(value) ? read(value) : isRecord(value) ? value.__value__ : value;
 }
 
+// A loader used only by a preview cannot supply a frame to the saved movie.
+// Start from the media link, ignoring the output's filename and other settings.
+function videoDependencies(graph: Graph) {
+  const connected = new Set<ComfyNode>();
+  function follow(link: unknown) {
+    if (!Array.isArray(link) || link.length !== 2) return;
+    const [id, slot] = link;
+    if (typeof id === 'string' && Object.hasOwn(graph, id) && Number.isInteger(slot) && slot >= 0) {
+      connected.add(graph[id]);
+    }
+  }
+  for (const { class_type, inputs } of Object.values(graph)) {
+    if (class_type === 'SaveVideo') follow(inputs.video ?? inputs.images);
+    else if (/^(?:VHS_VideoCombine|SaveAnimated(?:WEBP|PNG|GIF))$/.test(class_type)) follow(inputs.images);
+  }
+  // Set iteration visits newly discovered nodes once, including in cyclic graphs.
+  for (const node of connected) {
+    for (const value of Object.values(node.inputs)) follow(value);
+  }
+  // Custom output nodes may not expose a recognizable media link.
+  return connected.size ? connected : Object.values(graph);
+}
+
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {
   const slots = new Set<string>();
   const frameLiteral = frameLiterals(graph);
-  for (const { class_type, inputs } of Object.values(graph)) {
+  for (const { class_type, inputs } of videoDependencies(graph)) {
     // A string only counts at its destination, under that loader's path rules.
     if (stringNodes.has(class_type)) continue;
     // These output nodes consume links, never uploaded filenames.
