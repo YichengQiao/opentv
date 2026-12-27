@@ -262,15 +262,19 @@ function isMetadata(value: unknown) {
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
-    // A status field can hold the entire HTTP status line, including a localized reason.
-    if (statuses.some(status => /^(?:failed$|error$|(?:http(?:\/[\d.]+)?\s+)?[45]\d\d\b)/i.test(String(status).trim()))) return false;
+    if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), true))) return false;
     return [entry?.message, entry?.detail].every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
   });
 }
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
-function isFailureHeading(text: string) {
+function isFailureHeading(text: string, statusField = false) {
+  // Proxies may quote a reason phrase or append punctuation. Interpret the
+  // same response consistently in plain text, messages and status fields.
+  text = text.replace(/^["']+|["'.!?]+$/g, '').trim();
+  if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
+  if (statusField && /^(?:failed$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
@@ -297,7 +301,7 @@ function isFailureHeading(text: string) {
 }
 
 function isDocumentText(text: string) {
-  return !!text && !/^(?:<!doctype|<html\b|<error\b|http\/[\d.]+\s+[45]\d\d\b)/i.test(text) && !isFailureHeading(text);
+  return !!text && !/^(?:<!doctype|<html\b|<error\b)/i.test(text) && !isFailureHeading(text);
 }
 
 // Without a MIME type, require complete cues before skipping an extensionless download.
@@ -346,6 +350,8 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
       if (/^(?:seed|frame[ _-]?count|duration[ _-]?ms)$/.test(name) ||
           /^(?:(?:image|video|frame)[ _-]?)?(?:width|height|resolution)$/.test(name)) {
+        // Text exports may pad integers. JSON numbers cannot have leading zeros.
+        if (plain && /^0\d+$/.test(text)) return Number.isFinite(Number(text));
         return text.startsWith('"') || Number.isFinite(JSON.parse(text));
       }
     }
@@ -356,7 +362,10 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       try {
         return isMetadata(JSON.parse(text));
       } catch (error) {
-        if (!(error instanceof SyntaxError) || /^(?:\{\s*"|\[\s*\{)/.test(text)) return false;
+        if (!(error instanceof SyntaxError)) return false;
+        // A weighted alternative can start with [{storm|rain}:...].
+        const alternative = /^\[\s*\{[^{}"|\r\n]+\|[^{}"\r\n]+\}/.test(text);
+        if (!alternative && /^(?:\{\s*"|\[\s*\{)/.test(text)) return false;
         return isDocumentText(text);
       }
     }
