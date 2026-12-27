@@ -264,6 +264,8 @@ function isMetadata(value: unknown) {
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
 function isFailureHeading(text: string) {
+  // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
+  if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');

@@ -370,6 +370,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['middle', Buffer.from('nul'), 'application/json'],
       ['middle', Buffer.from('""'), 'application/octet-stream', 200, 'output', 'video/mp4'],
       ['middle', Buffer.from('404'), 'application/json'],
+      ['middle', Buffer.from('500'), 'application/json'],
+      ['middle', Buffer.from('{"status":512}'), 'application/json'],
+      ['middle', Buffer.from('HTTP 512'), 'text/plain'],
+      ['take.mp4', Buffer.from('512'), 'application/json'],
       ['middle', Buffer.from('503'), 'application/octet-stream'],
       ['middle', Buffer.from('"500"')],
       ['take.mp4', json, 'application/x-download'],
@@ -430,6 +434,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }),
         { code: 'LOCAL_OUTPUT_INVALID' }, bad[0] + ' ' + bad[2]);
     }
+    const failed = await workflow(t, [['first.mp4', mp4], ['middle', Buffer.from('512'), 'application/json', 500], ['last.mp4', mp4]]);
+    await assert.rejects(generateLocalVideo({ ...failed, notes: 'engine=' + engine }), /HTTP 500/);
     const first = await workflow(t, [['first.mp4', Buffer.from('null')], ['last.mp4', mp4]]);
     await assert.rejects(generateLocalVideo({ ...first, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
     // A misleading text label cannot turn a real MP4 into a prompt.
@@ -535,7 +541,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['seed-' + i + ['', '.metadata', '.bin'][i % 3], Buffer.from('{"seed":42}'), type]);
     metadata.push(['prompts', Buffer.from('["day",""]'), 'application/json']);
     for (const [i, type] of ['application/json', 'application/octet-stream', undefined].entries()) {
-      for (const [j, value] of [123456789, '', true, false, null].entries()) {
+      for (const [j, value] of [123456789, '', true, false, null, 480, 512, 540, 576, '512'].entries()) {
         metadata.push(['setting-' + i + '-' + j, Buffer.from(JSON.stringify(value)), type]);
       }
     }
