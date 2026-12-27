@@ -25,7 +25,7 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
 type Candidate = [
   filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated',
-  type?: string | null, format?: string, response?: { range?: string; gzip?: boolean; chunked?: boolean },
+  type?: string | null, format?: string, response?: { range?: string; gzip?: boolean; chunked?: boolean; cutAt?: number },
 ];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
@@ -53,6 +53,11 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
         res.statusCode = status;
       }
       if (mime) res.setHeader('Content-Type', mime);
+      if (response?.cutAt) {
+        res.setHeader('Content-Length', body.length);
+        res.setHeader('Connection', 'close');
+        return res.end(body.subarray(0, response.cutAt));
+      }
       if (response?.chunked) res.flushHeaders();
       res.end(body);
       return;
@@ -323,6 +328,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['workflow.metadata', json, 'application/json', 200, 'output'],
       ['settings', Buffer.from('<?xml version="1.0"?><job><seed>42</seed></job>'), 'application/xml', 200, 'output'],
       ['prompt', Buffer.from('Locked camera overlooking a boat on a lake'), 'text/plain', 200, 'output'],
+      ['city', Buffer.from('Forbidden City at dusk'), 'text/plain', 200, 'output'],
+      ['love', Buffer.from('Forbidden love'), 'text/plain', 200, 'output'],
+      ['film', Buffer.from('400 ISO film photo'), 'text/plain', 200, 'output'],
+      ['scene', Buffer.from('500 soldiers ride downhill'), 'text/plain', 200, 'output'],
       ['style', Buffer.from('<lora:film:0.75> A boat on a lake'), 'text/plain', 200, 'output'],
       ['camera', Buffer.from('[wide shot] A boat on a lake'), 'text/plain', 200, 'output'],
       ['choice', Buffer.from('{red|blue} boat on a lake'), 'text/plain', 200, 'output'],
@@ -340,6 +349,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     for (const bad of [
       ['take.mp4', json, 'application/json'],
       ['middle', Buffer.from('render failed'), 'text/plain', 200, 'output', 'video/mp4'],
+      ['middle', Buffer.from('Forbidden'), 'text/plain'],
+      ['middle', Buffer.from('403 Forbidden: no access'), 'text/plain'],
+      ['middle', Buffer.from('500'), 'text/plain'],
+      ['middle', Buffer.from('HTTP/1.1 502 Bad Gateway'), 'text/plain'],
       ['middle', Buffer.from('Internal Server Error'), 'text/plain', 200, 'output'],
       ['middle', Buffer.from('Bad Gateway'), 'text/plain', 206, 'output', undefined, { range: 'bytes 0-10/11' }],
       ['middle', Buffer.from('gateway timeout: upstream unavailable'), 'text/plain; charset=utf-8'],
@@ -455,6 +468,35 @@ for (const engine of ['comfyui', 'freevideo']) {
     await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
     sound[2] = 'video/ogg';
     assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, movie, last]);
+  });
+
+  it(engine + ' keeps all three images when a middle download with a sidecar name disconnects', async t => {
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-interrupted-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const paths = ['frame.png', 'frame-2.png', 'frame-3.png'].map(name => join(dir, name));
+    const previous = paths.map((_, i) => makeValidPng(i, 0, 0));
+    const frames = paths.map((_, i) => makeValidPng(i + 3, 0, 0, 64, 64));
+    const read = () => Promise.all(paths.map(path => readFile(path)));
+    const providerId = 'local-minimax-h3';
+    const service = new ProviderService(join(dir, 'config.json'));
+    for (const ext of ['latent', 'npz', 'npy', 'ass', 'ssa', 'safetensors']) {
+      const middle: Candidate = ['middle.' + ext, frames[1], 'application/octet-stream', 200, 'output'];
+      const { baseUrl } = await workflow(t, [['a.png', frames[0]], middle, ['c.png', frames[2]]]);
+      await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+        baseUrl, notes: 'engine=' + engine });
+      const run = () => service.generateImage({ providerId, model: 'local/minimax-h3-image', prompt: 'blue', saveToPath: paths[0] });
+      for (const status of [200, 206]) {
+        await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+        const size = frames[1].length;
+        middle[3] = status;
+        middle[6] = { range: status === 206 ? 'bytes 0-' + (size - 1) + '/' + size : undefined, cutAt: 64 };
+        await assert.rejects(run());
+        assert.deepEqual(await read(), previous);
+        middle[6].cutAt = undefined;
+        await run();
+        assert.deepEqual(await read(), frames);
+      }
+    }
   });
 
   for (const image of [true, false]) {

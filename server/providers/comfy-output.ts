@@ -176,9 +176,10 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return outputLabel(mime, image) ? mime : undefined;
 }
 
-const extraSidecars = new Set([
-  '.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent',
-]);
+const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
+// These labels are hints for video workflows only. Image nodes may save a PNG
+// under any of them, and a dropped connection can leave us with no signature.
+const videoSidecars = new Set(['.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent']);
 
 // A video can start with an audio stream. Only skip an Ogg as a sidecar when
 // every logical stream starts with a known audio codec and reaches its end.
@@ -282,8 +283,11 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // A proxy may return a reason phrase with HTTP 200. Match the heading
     // without treating "Locked camera", [shot] or <lora:...> as errors.
     const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
-    return !httpErrors.has(heading) && !/^(?:<!doctype|<html\b|<error\b)/i.test(text)
-      && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|forbidden\b|[45]\d\d\b)/i.test(text);
+    // A number alone can be a status, but "400 ISO film photo" is a prompt.
+    const reason = heading.replace(/^[45]\d\d(?:\s+|$)/, '');
+    if ((heading && !reason) || httpErrors.has(reason)) return false;
+    return !/^http\/[\d.]+\s+[45]\d\d\b/i.test(text) && !/^(?:<!doctype|<html\b|<error\b)/i.test(text)
+      && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|(?:[45]\d\d\s+)?(?:server|internal|http) error\b)/i.test(text);
   } catch (error) {
     // Invalid UTF-8 or structured data cannot establish that the candidate is a document.
     if (error instanceof TypeError || error instanceof SyntaxError || error instanceof ReferenceError) return false;
@@ -311,7 +315,7 @@ function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
   // Keep unlabelled candidates in the batch so a failed download cannot shift later outputs.
-  return !extraSidecars.has(ext);
+  return !extraSidecars.has(ext) && (image || !videoSidecars.has(ext));
 }
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
