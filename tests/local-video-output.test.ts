@@ -50,10 +50,12 @@ for (const engine of ['tela', 'sglang'] as const) {
     const tools = await resolveMediaBinaries();
     const { ffmpeg, ffprobe } = tools;
     assert.ok(ffmpeg && ffprobe);
-    const encode = async (format: string, codec: string) => {
+    const encode = async (format: string, codec: string, options: string[] = []) => {
       const file = join(dir, 'sample.' + format);
-      const input = codec === 'aac' ? 'anullsrc=r=8000:cl=mono' : 'testsrc2=size=64x64:rate=24';
-      execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', input, '-t', '2', '-c', codec, '-f', format, file]);
+      const audio = codec === 'aac' || codec === 'flac';
+      const input = audio ? 'anullsrc=r=8000:cl=mono' : 'testsrc2=size=64x64:rate=24';
+      execFileSync(ffmpeg, ['-v', 'error', '-y', '-f', 'lavfi', '-i', input, ...options, '-t', '2',
+        audio ? '-c:a' : '-c:v', codec, '-f', format, file]);
       return readFile(file);
     };
     const damaged = Buffer.from(VALID_MP4_BUFFER);
@@ -67,6 +69,7 @@ for (const engine of ['tela', 'sglang'] as const) {
     const invalidDownloads = new Map([
       ['/truncated', VALID_MP4_BUFFER.subarray(0, 32)],
       ['/wav', VALID_WAV_BUFFER],
+      ['/audio.ogg', await encode('ogg', 'flac')],
       ['/utf16', Buffer.from('{"error":"private-detail"}', 'utf16le')],
       ['/ansi', Buffer.from('\x1b[31mrender failed\x1b[0m')],
     ]);
@@ -191,8 +194,27 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.equal(await readFile(second, 'utf8'), 'second take');
     }
 
-    for (const [format, codec] of [['ogg', 'libtheora'], ['avi', 'mpeg4'], ['mpegts', 'mpeg2video']]) {
-      sample = await encode(format, codec);
+    const audioFirst = await encode('ogg', 'libvpx', [
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-map', '1:a', '-map', '0:v', '-c:a', 'flac',
+    ]);
+    const firstPacket = 27 + audioFirst[26];
+    assert.equal(audioFirst.toString('latin1', firstPacket, firstPacket + 5), '\x7fFLAC');
+    const m2ts = await encode('mpegts', 'mpeg2video', ['-mpegts_m2ts_mode', '1']);
+    const program = await encode('mpeg', 'mpeg2video');
+    const annexB = await encode('h264', 'libx264');
+    for (const incomplete of [audioFirst.subarray(0, -1), m2ts.subarray(0, -1), program.subarray(0, -1), annexB.subarray(0, 32)]) {
+      sample = incomplete;
+      result = { outputs: ['/valid.mp4', '/sample'] };
+      calls.length = 0;
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(calls, ['POST /v1/videos', 'GET /valid.mp4', 'GET /sample']);
+      assert.equal(await readFile(target, 'utf8'), 'first take');
+      assert.equal(await readFile(second, 'utf8'), 'second take');
+    }
+
+    for (const clip of [audioFirst, m2ts, program, annexB,
+      await encode('ogg', 'libvpx'), await encode('avi', 'mpeg4'), await encode('mpegts', 'mpeg2video')]) {
+      sample = clip;
       result = { video_url: '/sample' };
       calls.length = 0;
       await run();
