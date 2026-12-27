@@ -5,6 +5,7 @@ import { spawnManaged as spawn, stopChild } from '../child-processes.ts';
 import { open, stat } from 'node:fs/promises';
 import { withMediaBuffer } from './media-buffer.ts';
 import { hasLocalMpegHeader, hasValidMpegTsHeader, truncatedProgramPacket } from './mpeg-headers.ts';
+import { completeOggPage, truncatedOggStreams } from './ogg-pages.ts';
 import path from 'node:path';
 import {
   collectCanvasMediaRefs,
@@ -369,15 +370,6 @@ async function detectIsoBmffContainer(
   return AUDIO_MAJOR_BRAND_RE.test(brand) ? 'audio' : 'video';
 }
 
-function completeOggPage(tail: Buffer): boolean {
-  const last = tail.lastIndexOf('OggS');
-  if (last < 0 || last + 27 > tail.length || !(tail[last + 5]! & 4)) return false;
-  const payload = last + 27 + tail[last + 26]!;
-  let end = payload;
-  for (const length of tail.subarray(last + 27, payload)) end += length;
-  return end === tail.length;
-}
-
 function truncatedEbmlSegment(header: Buffer, size: number): boolean {
   const readSize = (offset: number) => {
     const first = header[offset];
@@ -457,7 +449,7 @@ async function inspectContainer(filePath: string, size: number, kind: MediaInput
         const frame = offset + 52 <= header.length ? header.subarray(offset) : await readAt(offset);
         if (truncatedMp3(frame, size - offset, tail)) return null;
       }
-      if (magic === 'OggS' && (videoOutput || detectOggContainer(header, size) === kind) && !completeOggPage(tail)) return null;
+      if (magic === 'OggS' && !videoOutput && detectOggContainer(header, size) === kind && !completeOggPage(tail)) return null;
       if (magic === '\x89PNG' && !tail.includes('IEND\xaeB\x60\x82', 0, 'latin1')) return null;
       if (magic === 'GIF8' && tail.at(-1) !== 0x3b) return null;
       if (jpeg && !await hasCompleteJpeg(readAt, size, signal)) return null;
@@ -946,7 +938,9 @@ async function validateMediaBuffer(
 // Only generated clips get extra demuxers. Probing and decoding remain file-only.
 export async function inspectLocalVideoOutput(buffer: Buffer, binaries: { ffmpeg: string; ffprobe?: string }, signal?: AbortSignal): Promise<MediaFileValidationResult> {
   signal?.throwIfAborted();
-  if (truncatedProgramPacket(buffer)) return { ok: false, kind: 'video', reason: 'corrupt', sizeBytes: buffer.length };
+  if (truncatedProgramPacket(buffer) || truncatedOggStreams(buffer)) {
+    return { ok: false, kind: 'video', reason: 'corrupt', sizeBytes: buffer.length };
+  }
   const formats = remakeFormats.video + ',ogg,avi,mpegts,mpeg,h264,flv';
   return withMediaBuffer(buffer, 'video', file =>
     inspectMediaFile(file, 'video', { size: buffer.length }, signal, binaries, formats, 'video-output'));

@@ -63,7 +63,7 @@ for (const engine of ['tela', 'sglang'] as const) {
     assert.ok(mdat > 0);
     damaged.fill(0, mdat + 4);
     const audioOnly = await encode('mp4', 'aac');
-    let sample = damaged;
+    let sample: Buffer = damaged;
     // An empty MP4 free box distinguishes the two clips without changing the frames.
     const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
     const invalidDownloads = new Map([
@@ -195,14 +195,19 @@ for (const engine of ['tela', 'sglang'] as const) {
     }
 
     const audioFirst = await encode('ogg', 'libvpx', [
-      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-map', '1:a', '-map', '0:v', '-c:a', 'flac',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono:d=1.5', '-map', '1:a', '-map', '0:v', '-c:a', 'flac',
     ]);
     const firstPacket = 27 + audioFirst[26];
     assert.equal(audioFirst.toString('latin1', firstPacket, firstPacket + 5), '\x7fFLAC');
-    const m2ts = await encode('mpegts', 'mpeg2video', ['-mpegts_m2ts_mode', '1']);
-    const program = await encode('mpeg', 'mpeg2video');
-    const annexB = await encode('h264', 'libx264');
-    for (const incomplete of [audioFirst.subarray(0, -1), m2ts.subarray(0, -1), program.subarray(0, -1), annexB.subarray(0, 32)]) {
+    // Drop the last video page. Audio has ended, but only part of the video can play.
+    const prefix = audioFirst.subarray(0, audioFirst.lastIndexOf('OggS'));
+    const lastPage = prefix.lastIndexOf('OggS');
+    assert.ok(prefix[lastPage + 5] & 4);
+    assert.equal(prefix.readUInt32LE(lastPage + 14), audioFirst.readUInt32LE(14));
+    const frames = Number(execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-count_frames',
+      '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', 'pipe:0'], { input: prefix }));
+    assert.ok(frames > 0 && frames < 48);
+    const rejectSecondClip = async (incomplete: Buffer) => {
       sample = incomplete;
       result = { outputs: ['/valid.mp4', '/sample'] };
       calls.length = 0;
@@ -210,6 +215,20 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.deepEqual(calls, ['POST /v1/videos', 'GET /valid.mp4', 'GET /sample']);
       assert.equal(await readFile(target, 'utf8'), 'first take');
       assert.equal(await readFile(second, 'utf8'), 'second take');
+    };
+    try {
+      for (const probe of [ffprobe, undefined]) {
+        Object.assign(tools, { ffprobe: probe });
+        await rejectSecondClip(prefix);
+      }
+    } finally {
+      Object.assign(tools, { ffprobe });
+    }
+    const m2ts = await encode('mpegts', 'mpeg2video', ['-mpegts_m2ts_mode', '1']);
+    const program = await encode('mpeg', 'mpeg2video');
+    const annexB = await encode('h264', 'libx264');
+    for (const incomplete of [audioFirst.subarray(0, -1), m2ts.subarray(0, -1), program.subarray(0, -1), annexB.subarray(0, 32)]) {
+      await rejectSecondClip(incomplete);
     }
 
     for (const clip of [audioFirst, m2ts, program, annexB,
