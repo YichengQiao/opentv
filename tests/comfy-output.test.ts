@@ -5,6 +5,7 @@ import { ProviderService } from '../server/providers/store.ts';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { it, beforeEach, type TestContext } from 'node:test';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
@@ -21,7 +22,7 @@ const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const mp4 = Buffer.from('000000186674797069736f6d0000020069736f6d6d703431', 'hex');
 type Candidate = [
   filename: string, body: Buffer, mime?: string, status?: number | 'disconnect' | 'truncated',
-  type?: string | null, format?: string, range?: string,
+  type?: string | null, format?: string, response?: { range?: string; gzip?: boolean; chunked?: boolean },
 ];
 
 async function workflow(t: TestContext, files: Candidate[], onView?: () => void, duplicate = false) {
@@ -39,8 +40,9 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
     if (url.pathname === '/object_info/MiniMaxH3ImageGenerate') return res.end(JSON.stringify({ MiniMaxH3ImageGenerate: {} }));
     if (url.pathname === '/view') {
       onView?.();
-      const [, body, mime, status = 200, , , range] = files.find(([name]) => name === url.searchParams.get('filename'))!;
-      if (range) res.setHeader('Content-Range', range);
+      const [, body, mime, status = 200, , , response] = files.find(([name]) => name === url.searchParams.get('filename'))!;
+      if (response?.range) res.setHeader('Content-Range', response.range);
+      if (response?.gzip) res.setHeader('Content-Encoding', 'gzip');
       if (status === 'disconnect') return res.destroy();
       if (status === 'truncated') {
         res.writeHead(200, { 'Content-Length': body.length + 1, Connection: 'close' });
@@ -48,6 +50,7 @@ async function workflow(t: TestContext, files: Candidate[], onView?: () => void,
         res.statusCode = status;
       }
       if (mime) res.setHeader('Content-Type', mime);
+      if (response?.chunked) res.flushHeaders();
       res.end(body);
       return;
     }
@@ -109,15 +112,39 @@ for (const engine of ['comfyui', 'freevideo']) {
         : service.generateImage({ ...input, model: 'local/minimax-h3-image' });
       const complete = 'bytes 0-' + (full.length - 1) + '/' + full.length;
       for (const range of ['bytes 0-31/' + full.length, undefined, 'bytes 0-31/*', 'bytes 1-32/33', complete]) {
-        item[6] = range;
+        item[6] = { range };
         await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
         assert.deepEqual(await readFile(saveToPath), full);
       }
       item[1] = full;
-      item[6] = complete;
+      item[6] = { range: complete.replace('bytes 0-', 'bytes 000-') };
       await writeFile(saveToPath, 'previous');
       assert.deepEqual((await run()).outputs[0].buffer, full);
       assert.deepEqual(await readFile(saveToPath), full);
+      const encoded = gzipSync(full);
+      item[1] = encoded;
+      for (const range of ['bytes 0-31/' + encoded.length, 'bytes 0-31/32', 'bytes 1-32/33']) {
+        item[6] = { range, gzip: true };
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readFile(saveToPath), full);
+      }
+    });
+
+    it(engine + ' prefers a complete compressed ' + (video ? 'clip' : 'frame') + ' over its preview', async t => {
+      const full = video ? VALID_MP4_BUFFER : makeValidPng(20, 40, 60);
+      const preview = video ? Buffer.concat([full, Buffer.from('0000000866726565', 'hex')]) : makeValidPng(0, 0, 255);
+      const body = gzipSync(full);
+      const ext = video ? '.mp4' : '.png';
+      const type = video ? 'video/mp4' : 'image/png';
+      const range = 'bytes 0-' + (body.length - 1) + '/' + body.length;
+      const item: Candidate = ['final' + ext, body, type, 206, 'output'];
+      const opts = await workflow(t, [item, ['preview' + ext, preview, type, 200, 'temp']]);
+      const generate = video ? generateLocalVideo : generateLocalImage;
+      for (const chunked of [false, true]) {
+        item[6] = { range, gzip: true, chunked };
+        const result = await generate({ ...opts, notes: 'engine=' + engine });
+        assert.deepEqual(result.outputs.map(output => output.buffer), [full]);
+      }
     });
   }
 }
@@ -275,7 +302,7 @@ for (const [engine, type, slot] of [
     }
     files[slot][1] = frames[slot].subarray(0, 32);
     files[slot][3] = 206;
-    files[slot][6] = 'bytes 0-31/' + frames[slot].length;
+    files[slot][6] = { range: 'bytes 0-31/' + frames[slot].length };
     await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
     assert.deepEqual(await saved(), previous);
     files[slot][6] = undefined;

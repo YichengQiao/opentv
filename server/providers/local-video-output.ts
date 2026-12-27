@@ -128,8 +128,16 @@ export async function readLocalOutputBytes(response: Response) {
   const buffer = Buffer.from(await response.arrayBuffer());
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
   if (response.status === 206) {
-    const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
-    if (!range || Number(range[1]) !== buffer.length - 1 || Number(range[2]) !== buffer.length) {
+    const range = /^bytes 0+-(\d+)\/(\d+)$/i.exec(response.headers.get('content-range') ?? '');
+    const total = Number(range?.[2]);
+    // Content-Range counts encoded bytes, but fetch has already decoded the body.
+    // Chunked compressed responses have no separate wire length to compare.
+    const encoded = response.headers.get('content-encoding')?.split(',').every(
+      coding => /^(?:gzip|x-gzip|deflate|br|zstd)$/i.test(coding.trim()),
+    );
+    const length = response.headers.get('content-length');
+    if (!range || !Number.isSafeInteger(total) || Number(range[1]) !== total - 1 ||
+        (length !== null && Number(length) !== total) || (!encoded && buffer.length !== total)) {
       throw invalidVideoError('Local H3 returned an incomplete media download.');
     }
   }
