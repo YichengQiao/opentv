@@ -40,6 +40,9 @@ export const zh = {
     noModel: '没有可用的图片编辑模型，请先在设置中添加。',
     run: '开始扩图', suffix: '扩图', failed: '图片处理失败，请重试。',
     unrestored: '未能还原原图像素，当前显示的是模型返回的原始结果。',
+    unrestoredBatch: (items: number[]) => items.length
+      ? `第 ${items.join('、')} 张图片未能还原原图像素。`
+      : '这批图片中有一张或多张未能还原原图像素。',
     instruction: '向外扩展这张图片。只填充四周的空白区域，自然延续原有场景，保持透视、光线、色彩、质感和风格一致。不要移动、缩放、裁剪或修改原图内容，不要添加边框、文字或明显接缝。',
   },
   imageMask: {

@@ -2605,10 +2605,9 @@ export class WorkflowExecutor {
           const expanded = await restoreExpanded(res.outputs, validationContext.expandInput, controller.signal);
           originalMissing ||= expanded.missed;
           for (const [i, out] of expanded.images.entries()) {
-            const ext = extFromMime(out.mimeType, '.png');
             const saved = await this.store.saveAssetBuffer(project.id, {
               buffer: out.buffer,
-              filename: out.filename || `${effectiveNode.id}-${anyResultOutputs + i + 1}${ext}`,
+              filename: out.filename || `${effectiveNode.id}-${anyResultOutputs + i + 1}${extFromMime(out.mimeType, '.png')}`,
               kind: 'image',
               category: 'image',
               role: savedRefs.length === 0 && i === 0 ? 'first_frame' : 'reference',
@@ -2621,6 +2620,7 @@ export class WorkflowExecutor {
               source: 'generated',
             });
             const ref = toAssetRef(saved);
+            if (out.originalMissing) ref.originalMissing = true;
             savedRefs.push(ref);
             batchRefs.push(ref);
             emitEvent({

@@ -40,6 +40,9 @@ export const en = {
     noModel: 'No image editing model is available. Add one in Settings.',
     run: 'Expand', suffix: 'Expanded', failed: 'Could not prepare the picture. Try again.',
     unrestored: 'Your original pixels could not be placed back, so this is the picture as the model returned it.',
+    unrestoredBatch: (items: number[]) => items.length
+      ? `The original pixels could not be restored in ${items.length === 1 ? 'image' : 'images'} ${items.join(', ')}.`
+      : 'The original pixels could not be restored in one or more images in this batch.',
     instruction: 'Extend this picture outwards. Fill only the empty border around it with a natural continuation of the scene: same perspective, light, colours, texture and style. Do not move, resize, crop or change the existing picture, and do not add a frame, text or a visible seam.',
   },
   imageMask: {
