@@ -1,4 +1,4 @@
-import { normalizeGroups } from '../../../shared/canvas-groups.ts';
+import { defaultPadding, normalizeGroups } from '../../../shared/canvas-groups.ts';
 import type { CanvasDocument, CanvasGroup } from '@shared/types';
 import type { CanvasHistorySnapshot } from './useAppStore';
 
@@ -32,10 +32,10 @@ function restorePadding(before: CanvasGroup['padding'], written: CanvasGroup['pa
   return next;
 }
 
-// A remote margin can equal the value written by an earlier copy. Once a
+// A remote margin can equal the value written by an earlier group edit. Once a
 // resize is visible, keep that margin through the remaining undos or redos.
 export function remainingHistory(current: CanvasDocument, snapshot: CanvasHistorySnapshot, rest: CanvasHistorySnapshot[]) {
-  if (!snapshot.groupEdit?.copy || !rest.length) return rest;
+  if (!snapshot.groupEdit || !rest.length) return rest;
   const live = new Map(current.groups?.map(g => [g.id, g.padding]));
   const resized = new Map<string, Partial<NonNullable<CanvasGroup['padding']>>>();
   for (const { id, padding } of snapshot.groupEdit.groups) {
@@ -47,14 +47,14 @@ export function remainingHistory(current: CanvasDocument, snapshot: CanvasHistor
   }
   if (!resized.size) return rest;
 
-  // Update both ends of a copy so it no longer owns the changed sides.
+  // Pin both ends of each edit, including the first resize from the default margins.
   const rebase = (group: CanvasGroup) => {
     const margins = resized.get(group.id);
-    return margins && group.padding ? { ...group, padding: { ...group.padding, ...margins } } : group;
+    return margins ? { ...group, padding: { ...(group.padding ?? defaultPadding), ...margins } } : group;
   };
   return rest.map(entry => {
     const edit = entry.groupEdit;
-    if (!edit?.copy || !edit.groups.some(g => resized.has(g.id))) return entry;
+    if (!edit || !edit.groups.some(g => resized.has(g.id))) return entry;
     return { ...entry, groups: entry.groups?.map(rebase), groupEdit: { ...edit, groups: edit.groups.map(rebase) } };
   });
 }
