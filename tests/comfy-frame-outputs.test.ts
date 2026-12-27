@@ -52,7 +52,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       gif: { gifs: [{ filename: 'first.gif' }] },
       extra: { gifs: [{ filename: 'second.gif' }] },
     };
-    let failed = 'first.gif';
+    let failure: Response | undefined = new Response(null, { status: 502 });
     t.mock.method(globalThis, 'fetch', async (url: string) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
@@ -60,17 +60,23 @@ for (const engine of ['comfyui', 'freevideo']) {
       if (pathname === '/history/job') return Response.json({ job: { outputs: files } });
       assert.equal(pathname, '/view');
       const name = searchParams.get('filename');
-      if (name === failed) return new Response(null, { status: 502 });
+      if (name === 'first.gif' && failure) return failure;
       return new Response(new Uint8Array(name === 'take.mp4' ? VALID_MP4_BUFFER : gif));
     });
-    const target = join(dir, 'take.mp4'), next = join(dir, 'take-2.gif');
-    await writeFile(target, 'previous movie');
-    await writeFile(next, 'previous animation');
+    const paths = ['take.mp4', 'take-2.gif', 'take-3.gif'].map(name => join(dir, name));
+    const previous = paths.map((_, i) => Buffer.from('previous take ' + i));
+    await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+    const readTakes = () => Promise.all(paths.map(path => readFile(path)));
     await assert.rejects(run(), /HTTP 502/);
-    assert.equal(await readFile(target, 'utf8'), 'previous movie');
-    assert.equal(await readFile(next, 'utf8'), 'previous animation');
-    failed = '';
-    assert.deepEqual((await run()).outputs.map(file => file.savedPath), [target, next, join(dir, 'take-3.gif')]);
+    assert.deepEqual(await readTakes(), previous);
+    for (const body of [Buffer.alloc(0), makeValidPng(), gif.subarray(0, -1), Buffer.from([0, 1, 2, 3])]) {
+      failure = new Response(new Uint8Array(body), { headers: { 'content-type': 'image/gif' } });
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await readTakes(), previous);
+    }
+    failure = undefined;
+    assert.deepEqual((await run()).outputs.map(file => file.savedPath), paths);
+    assert.deepEqual(await readTakes(), [VALID_MP4_BUFFER, gif, gif]);
   });
 
   test(engine + ' selects only a movie with its own frame inputs and honors a GIF destination', async t => {

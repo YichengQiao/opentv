@@ -198,6 +198,10 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
     || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
+function invalidFrameGif() {
+  return Object.assign(new Error('Invalid or incomplete GIF output'), { code: 'LOCAL_OUTPUT_INVALID' });
+}
+
 export const collectComfyOutputs = collectComfyOutputBatch.bind(null, {});
 
 // Preview files can expire independently. Only fall back to them if no saved result succeeded.
@@ -222,6 +226,7 @@ export async function collectComfyOutputBatch(
     let missingOutput: Error | undefined;
     for (const item of batch) {
       attempted++;
+      const gifSaver = frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id));
       const { filename } = item;
       const checkImageSlot = image && couldBeImage(item);
       let file;
@@ -230,7 +235,7 @@ export async function collectComfyOutputBatch(
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
-        if (frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id))) {
+        if (gifSaver && frameOutputs && item.nodeIds) {
           // A lone companion GIF cannot shift a later numbered output when
           // the other file must be a verified movie. Keep all other slots.
           if (batch === saved && saved.length === 2 && frameOutputs.requireMovie && /\.gif$/i.test(filename) &&
@@ -252,7 +257,16 @@ export async function collectComfyOutputBatch(
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
         if (frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
+        // Check the actual GIF signature and trailer before saving any of the numbered takes.
+        if (frameOutputs && mimeType === 'image/gif' &&
+            (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
+          throw invalidFrameGif();
+        }
         continue;
+      }
+      // An empty response or a still in a saved GIF slot must not renumber the next animation.
+      if (gifSaver && (!path.extname(filename) || /\.gif$/i.test(filename) || /^image\/gif\b/i.test(item.format ?? ''))) {
+        missingOutput ??= invalidFrameGif();
       }
       if (remaining.has(item) && localImageMime(buffer)) {
         for (const id of item.nodeIds ?? []) pending.delete(id);
