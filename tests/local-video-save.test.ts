@@ -419,6 +419,102 @@ test('a later publish failure restores existing videos and retries a locked new 
   assert.equal(cleanup.mock.callCount(), 1);
 });
 
+test('a short write does not roll back an edit to the unwritten tail', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'partial edit-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4');
+  const original = Buffer.alloc(70_000, 1);
+  await writeFile(first, original);
+  const sample = await fs.open(first, 'r');
+  const proto = Object.getPrototypeOf(sample);
+  await sample.close();
+  const { write } = proto;
+  t.mock.method(proto, 'write', async function(this: FileHandle, data: Buffer, offset: number, length: number, position: number) {
+    if (data !== clips[0]) return write.call(this, data, offset, length, position);
+    if (!offset) return write.call(this, data, offset, 12, position);
+    await write.call(this, Buffer.from([2]), 0, 1, original.length - 1);
+    throw Object.assign(new Error('write failed'), { code: 'EIO' });
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first), /backups/);
+  const edited = Buffer.from(original);
+  clips[0].copy(edited, 0, 0, 12);
+  edited[edited.length - 1] = 2;
+  assert.deepEqual(await readFile(first), edited);
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  assert.ok(stage);
+  assert.deepEqual(await readFile(join(dir, stage, '0.old')), original);
+});
+
+test('rollback preserves an append between truncation and the final metadata check', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local append-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  await writeFile(first, 'original');
+  const sample = await fs.open(first, 'r');
+  const proto = Object.getPrototypeOf(sample);
+  await sample.close();
+  const { truncate } = proto;
+  t.mock.method(proto, 'truncate', async function(this: FileHandle, size: number) {
+    await truncate.call(this, size);
+    if (size === clips[0].length) await fs.appendFile(first, 'extra');
+  });
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const cleanup = t.mock.fn(async () => {});
+  const error = await saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup)
+    .then(() => assert.fail('expected the second save to fail'), (error: unknown) => error);
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.deepEqual(await readFile(first), Buffer.concat([clips[0], Buffer.from('extra')]));
+  assert.ok(error instanceof LocalVideoSaveError);
+  assert.equal(error.code, 'EIO');
+  assert.match(error.message, /backups/);
+  const stage = (await readdir(dir)).find(name => name.startsWith('.opentv-video-'));
+  assert.ok(stage);
+  assert.equal(await readFile(join(dir, stage, '0.old'), 'utf8'), 'original');
+});
+
+test('rollback rechecks a new clip edited without changing its size or mtime during a rename retry', async t => {
+  const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local edit-')));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const first = join(dir, 'take.mp4'), second = join(dir, 'take-2.mp4');
+  const edited = Buffer.from(clips[0]);
+  edited[edited.length - 1] ^= 1;
+  // Pin the staged timestamp to a whole second so utimes can restore it exactly.
+  const stamp = 1700000000;
+  const write = fs.writeFile;
+  t.mock.method(fs, 'writeFile', async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (typeof args[0] === 'string') await fs.utimes(args[0], stamp, stamp);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  t.mock.property(process, 'platform', 'win32');
+  let attempts = 0;
+  let sameTime = false;
+  t.mock.method(fs, 'rename', async (from: string, to: string) => {
+    if (to === second) throw Object.assign(new Error('rename failed'), { code: 'EIO' });
+    if (from === first && ++attempts === 1) {
+      const before = await fs.stat(first);
+      await write(first, edited);
+      await fs.utimes(first, stamp, stamp);
+      sameTime = (await fs.stat(first)).mtimeMs === before.mtimeMs;
+      throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+    }
+    await rename(from, to);
+  });
+  const outputs = clips.map(buffer => ({ buffer, mimeType: 'video/mp4' }));
+  const cleanup = t.mock.fn(async () => {});
+  await assert.rejects(saveLocalVideo({ modelId: 'local-h3', providerId: 'local', outputs }, first, cleanup), { code: 'EIO' });
+  assert.equal(cleanup.mock.callCount(), 0);
+  assert.ok(sameTime);
+  assert.deepEqual(await readFile(first), edited);
+  assert.equal(attempts, 1);
+});
+
 test('rollback preserves a newer edit and retains the original if it cannot restore it', async t => {
   const dir = await fs.realpath(await mkdtemp(join(tmpdir(), 'local edit-')));
   t.after(() => rm(dir, { recursive: true, force: true }));

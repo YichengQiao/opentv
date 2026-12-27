@@ -89,10 +89,11 @@ async function overwrite(handle: FileHandle, data: Buffer, progress?: (written: 
   await handle.truncate(data.length);
 }
 
-async function checkPrefix(handle: FileHandle, data: Buffer, length: number) {
-  const chunk = Buffer.allocUnsafe(Math.min(length, 64 * 1024));
-  for (let offset = 0; offset < length;) {
-    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, length - offset), offset);
+async function checkBytes(handle: FileHandle, data: Buffer, start = 0, end = data.length) {
+  if (start >= end) return;
+  const chunk = Buffer.allocUnsafe(Math.min(end - start, 64 * 1024));
+  for (let offset = start; offset < end;) {
+    const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, end - offset), offset);
     if (!bytesRead || !chunk.subarray(0, bytesRead).equals(data.subarray(offset, offset + bytesRead))) {
       throw new Error('The video was edited during the save.');
     }
@@ -117,14 +118,19 @@ async function withExisting(target: string, expected: Stats, write: (handle: Fil
 
 async function updateExisting(file: Destination, previous: Stats, backup: string, undo: Undo[]) {
   let written = 0;
+  let truncated = false;
   let after: Stats | undefined;
   undo.push(async () => {
     if (!written && file.buffer.length) return;
     if (!after) throw new Error('Cannot verify the partially written video.');
+    // The post-write stat can already include another writer's append.
+    const size = truncated ? written : Math.max(previous.size, written);
+    if (after.size !== size) throw new Error('The video was edited during the save.');
     const original = await readFile(backup);
     const expected = after;
     await withExisting(file.target, expected, async handle => {
-      await checkPrefix(handle, file.buffer, written);
+      await checkBytes(handle, file.buffer, 0, written);
+      if (!truncated) await checkBytes(handle, original, written);
       await guards(file.target, expected).beforeRename();
       assertActiveLibrary();
       await overwrite(handle, original);
@@ -133,10 +139,29 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
   await withExisting(file.target, previous, async handle => {
     try {
       await overwrite(handle, file.buffer, count => { written = count; });
+      truncated = true;
     } finally {
       after = await handle.stat();
     }
     await guards(file.target, after).beforeRename();
+  });
+}
+
+function undoNewClip(file: Destination, next: string, staged: Stats) {
+  const check = guards(file.target, staged);
+  return renameWithRetry(file.target, next, {
+    assertLocked: assertActiveLibrary,
+    // Recheck the bytes on every retry. An editor can preserve size and mtime.
+    async beforeRename() {
+      await check.beforeRename();
+      const handle = await open(file.target, 'r');
+      try {
+        await checkBytes(handle, file.buffer);
+      } finally {
+        await handle.close();
+      }
+      await check.beforeRename();
+    },
   });
 }
 
@@ -200,7 +225,7 @@ async function publish(outputs: Destination[]) {
           await updateExisting(file, file.previous, file.backup, undo);
         } else {
           await renameWithRetry(file.next, file.target, { ...check, beforeRename });
-          undo.push(() => renameWithRetry(file.target, file.next, guards(file.target, file.staged)));
+          undo.push(() => undoNewClip(file, file.next, file.staged));
         }
       }
     } catch (error) {
