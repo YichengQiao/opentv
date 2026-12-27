@@ -86,7 +86,7 @@ test('browser confirms and aborts real embedded turns over HTTP and SSE', { time
   const { createServer } = await import('../server/index.ts');
   handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false, webDistDir,
   });
   const { url } = await handle.listen(0, '127.0.0.1');
   browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
@@ -231,7 +231,7 @@ test('settings preserve valid permission defaults across patches', async t => {
   const { createServer } = await import('./fixtures/server.ts');
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, writeRuntimeState: false,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false, writeRuntimeState: false,
   });
   t.after(async () => {
     await handle.close();
@@ -286,7 +286,7 @@ test('first stage messages and setup replay persist the actual session destinati
   const { createServer } = await import('../server/index.ts');
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false, webDistDir,
   });
   const { url } = await handle.listen(0, '127.0.0.1');
   const browser = await launchBrowser(t, { executablePath: chrome, args: ['--no-sandbox', '--disable-gpu'] });
@@ -773,7 +773,7 @@ test('legacy Stage3D clears the stored prompt on acceptance across reloads while
   const { createServer } = await import('../server/index.ts');
   handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false, webDistDir,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false, webDistDir,
   });
   const { url } = await handle.listen(0, '127.0.0.1');
   const { project } = await handle.store.createProject({ name: 'Stage' });

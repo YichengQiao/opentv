@@ -42,7 +42,7 @@ if (process.argv.slice(2).join(' ') === '--profile headless --help') console.err
 
   const studio = await createServer({
     projectsDir: path.join(home, 'projects'), configPath,
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false,
   });
   try {
     const response = await studio.app.request('/api/agents?refresh=true');

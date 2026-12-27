@@ -20,11 +20,9 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   });
   for (const key of ['OPENTV_PI_AGENT', 'ATLASCLOUD_API_KEY', 'OPENAI_API_KEY', 'OPENROUTER_API_KEY', 'GEMINI_API_KEY',
     'DEEPSEEK_API_KEY', 'OPENAI_COMPATIBLE_BASE_URL', 'PI_CODING_AGENT_DIR']) delete process.env[key];
-  t.after(async () => {
-    process.env = env;
-    await rm(home, { recursive: true, force: true });
-  });
-  const { createServer } = await import('./fixtures/server.ts');
+  t.after(() => { process.env = env; });
+  const { createServer, cleanupServerHome } = await import('./fixtures/server.ts');
+  const beforeRemove = cleanupServerHome(t, home, 5);
   const { eventBus } = await import('../server/events.ts');
   const { createVelaModelSource } = await import('../server/agents/pi-models.ts');
   const requests: Array<{
@@ -157,7 +155,7 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   });
   link.listen(0, '127.0.0.1');
   await once(link, 'listening');
-  t.after(() => { link.closeAllConnections(); link.close(); });
+  beforeRemove(() => { link.closeAllConnections(); link.close(); });
   const address = link.address();
   assert.ok(address && typeof address !== 'string');
   const url = 'http://127.0.0.1:' + address.port + '/v1';
@@ -168,9 +166,9 @@ test('embedded OpenDesign TV agent with loopback Link', { timeout: 45000 }, asyn
   await login(true);
   const handle = await createServer({
     projectsDir: path.join(home, 'projects'), configPath: path.join(home, 'config.json'),
-    templatesPath: path.join(home, 'templates.json'), enableWatcher: false,
+    templatesPath: path.join(home, 'templates.json'), jobLimits: { tempRoot: home }, enableWatcher: false,
   });
-  t.after(() => handle.close());
+  beforeRemove(() => handle.close());
   const { project, canvas } = await handle.store.createProject({ name: 'pi' });
   const session = await handle.agentRuntime.createSession(project.id);
   const { url: origin } = await handle.listen(0, '127.0.0.1');
