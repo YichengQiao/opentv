@@ -160,21 +160,20 @@ function comfyOutputMime(buffer: Buffer, header: string | null, filename: string
   return label;
 }
 
+function outputLabel(mime: string | undefined, image: boolean) {
+  // Animated GIF is also a video output format in ComfyUI.
+  return mime === 'image/gif' || !!mime?.startsWith(image ? 'image/' : 'video/');
+}
+
 function matchingComfyMime(buffer: Buffer, header: string | null, filename: string, image = false) {
   if (image ? invalidLocalImage(buffer) : isVideoErrorDocument(buffer)) return;
   const mime = comfyOutputMime(buffer, header, filename);
-  // Animated GIF is also a video output format in ComfyUI.
-  if (mime === 'image/gif') return mime;
-  return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
+  return outputLabel(mime, image) ? mime : undefined;
 }
 
 const extraSidecars = new Set([
   '.jsonl', '.xml', '.yaml', '.yml', '.log', '.ass', '.ssa', '.npz', '.npy', '.safetensors', '.latent',
 ]);
-
-function videoLabel(mime: string | null | undefined) {
-  return /^(video\/|image\/gif(?:\s*;|$))/i.test(mime?.trim() ?? '');
-}
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
 function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
@@ -185,7 +184,7 @@ function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: bool
     // audio or video, so keep its slot unless history identifies it as audio.
     if (ext === '.ogg') return !mime?.startsWith('audio/');
     // A custom node can label an MP4 as image/png. Check the filename independently.
-    if (ext === '.gif' || videoLabel(mime) || classifyDroppedFile(filename)?.assetKind === 'video') return true;
+    if (ext === '.gif' || outputLabel(mime, image) || classifyDroppedFile(filename)?.assetKind === 'video') return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
@@ -212,12 +211,15 @@ export async function collectComfyOutputs(
         const { response, sourceUrl } = await download(item);
         const header = response.headers.get('content-type');
         // Keep this evidence even if the range check or body read fails.
-        if (!image && videoLabel(header)) checkSlot = true;
+        checkSlot ||= outputLabel(header?.split(';')[0].trim().toLowerCase(), image);
         if (!response.ok) {
           await response.body?.cancel();
           throw localResponseError(response.status, `Failed to download local output (HTTP ${response.status})`, 'output');
         }
-        file = { buffer: await readLocalOutputBytes(response), header, sourceUrl };
+        const buffer = await readLocalOutputBytes(response, prefix => {
+          checkSlot ||= !!matchingComfyMime(prefix, null, '', image);
+        });
+        file = { buffer, header, sourceUrl };
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;

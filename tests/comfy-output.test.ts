@@ -276,6 +276,49 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
 });
 
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const image of [true, false]) {
+    const ext = image ? '.png' : '.mp4';
+    it(engine + ' preserves the middle ' + ext + ' slot even when the filename is stale', async t => {
+      const dir = await mkdtemp(join(tmpdir(), 'comfy-label-'));
+      t.after(() => rm(dir, { recursive: true, force: true }));
+      const paths = ['take', 'take-2', 'take-3'].map(name => join(dir, name + ext));
+      const media = (id: number) => image ? makeValidPng(id, 0, 0)
+        : Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, id])]);
+      const previous = paths.map((_, i) => media(i));
+      const incoming = paths.map((_, i) => media(i + 3));
+      await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+      const read = () => Promise.all(paths.map(path => readFile(path)));
+      const files: Candidate[] = incoming.map((body, i) => [i + ext, body]);
+      const middle = files[1];
+      middle[0] = image ? '1.mp4' : '1.png';
+      const { baseUrl } = await workflow(t, files);
+      const service = new ProviderService(join(dir, 'config.json'));
+      const providerId = 'local-minimax-h3';
+      await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
+        baseUrl, notes: 'engine=' + engine });
+      const opts = { providerId, requiredProviderId: providerId, prompt: 'blue', saveToPath: paths[0] };
+      const run = () => image ? service.generateImage({ ...opts, model: 'local/minimax-h3-image' })
+        : service.generateVideo({ ...opts, model: 'local-h3' });
+      for (const header of ['image/png', undefined, 'application/octet-stream']) {
+        // With only four bytes, the PNG needs the HTTP label. Otherwise the signature suffices.
+        const size = image && header === 'image/png' ? 4 : 32;
+        middle[1] = incoming[1].subarray(0, size);
+        middle[2] = header;
+        middle[3] = 206;
+        middle[6] = { range: 'bytes 0-' + (size - 1) + '/' + incoming[1].length };
+        await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), previous);
+      }
+      middle[1] = incoming[1];
+      middle[2] = 'image/png';
+      middle[6] = { range: 'bytes 0-' + (incoming[1].length - 1) + '/' + incoming[1].length };
+      await run();
+      assert.deepEqual(await read(), incoming);
+    });
+  }
+}
+
 for (const [engine, type, slot] of [
   ['comfyui', 'output', 1], ['freevideo', 'output', 0],
   ['comfyui', 'temp', 1], ['freevideo', 'temp', 1],

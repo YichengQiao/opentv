@@ -150,7 +150,7 @@ export async function fetchLocalOutput(url: string, init: RequestInit) {
   return response;
 }
 
-export async function readLocalOutputBytes(response: Response) {
+export async function readLocalOutputBytes(response: Response, onIncomplete?: (prefix: Buffer) => void) {
   const buffer = Buffer.from(await response.arrayBuffer());
   // These requests fetch whole files. A 206 is usable only if it covers every byte.
   if (response.status === 206) {
@@ -160,6 +160,8 @@ export async function readLocalOutputBytes(response: Response) {
     const length = response.headers.get('content-length');
     if (!range || !Number.isSafeInteger(total) || Number(range[1]) !== total - 1 ||
         (length !== null && Number(length) !== total) || received !== total) {
+      // A signature can identify a missing batch item, but never return the fragment as media.
+      onIncomplete?.(buffer.subarray(0, 128));
       throw invalidVideoError('Local H3 returned an incomplete media download.');
     }
   }
