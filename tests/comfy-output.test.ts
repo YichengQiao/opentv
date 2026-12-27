@@ -279,7 +279,57 @@ it('keeps a saved frame when ComfyUI returns documents and still accepts a valid
   assert.deepEqual(result.outputs.map(o => o.buffer), [png]);
 });
 
+async function checkVideoSidecars(t: TestContext, engine: string, extras: Candidate[]) {
+  const last = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
+  const opts = await workflow(t, [['first.mp4', VALID_MP4_BUFFER], ...extras, ['last.mp4', last]]);
+  const run = () => generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+  for (const status of [200, 206]) {
+    for (const file of extras) {
+      file[3] = status;
+      file[6] = status === 206 ? { range: 'bytes 0-' + (file[1].length - 1) + '/' + file[1].length } : undefined;
+    }
+    assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, last]);
+  }
+  return { run, last };
+}
+
 for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' identifies extensionless audio by its streams without dropping an audio-first movie', async t => {
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-sound-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const audio = ['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=0.5'];
+    const extras: Candidate[] = [];
+    for (const [ext, codec, type] of [
+      ['wav', 'pcm_s16le', 'audio/wav'], ['mp3', 'libmp3lame', 'audio/mpeg'],
+      ['flac', 'flac', 'audio/flac'], ['aac', 'aac', 'audio/aac'],
+      ['caf', 'pcm_s16le', 'audio/x-caf'], ['ac3', 'ac3', 'audio/ac3'],
+      ['mka', 'flac', 'audio/x-matroska'],
+    ]) {
+      const file = join(dir, 'sound.' + ext);
+      execFileSync(ffmpeg, ['-v', 'error', ...audio, '-c:a', codec, file]);
+      extras.push(['sound-' + extras.length, await readFile(file), type, 200, 'output']);
+    }
+    const mixed = extras[extras.length - 1];
+    // An empty tar consists of two zero-filled end blocks.
+    extras.push(['bundle', Buffer.alloc(1024), 'application/x-tar', 200, 'output']);
+    await checkVideoSidecars(t, engine, extras);
+    const { run, last } = await checkVideoSidecars(t, engine, [mixed]);
+    mixed[1] = execFileSync(ffmpeg, ['-v', 'error', ...audio, '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=10:d=0.5',
+      '-map', '0:a', '-map', '1:v', '-c:a', 'flac', '-c:v', 'libvpx', '-f', 'matroska', 'pipe:1']);
+    const movie = mixed[1];
+    mixed[1] = movie.subarray(0, 32);
+    mixed[6] = { range: 'bytes 0-31/' + movie.length };
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    mixed[1] = movie;
+    mixed[3] = 200;
+    mixed[6] = undefined;
+    await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+    mixed[2] = 'video/x-matroska';
+    assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, mixed[1], last]);
+  });
+
   it(engine + ' saves clips around complete audio and archives without dropping a video slot', async t => {
     const { ffmpeg } = await resolveMediaBinaries();
     assert.ok(ffmpeg);
@@ -289,7 +339,6 @@ for (const engine of ['comfyui', 'freevideo']) {
     const movie = ogg(['-f', 'lavfi', '-i', 'color=blue:s=64x64:r=10:d=0.5', '-map', '0:a', '-map', '1:v', '-c:v', 'libvpx']);
     assert.equal(movie.toString('latin1', 27 + movie[26], 34 + movie[26]), '\x01vorbis');
     const zip = await new JSZip().file('notes.txt', 'take 1').generateAsync({ type: 'nodebuffer' });
-    const last = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
     const sound: Candidate = ['sound.ogg', audio, 'audio/ogg', 200, 'output'];
     const archive: Candidate = ['notes.zip', zip, 'application/zip', 200, 'output'];
     // AIFF needs a seekable output to finalize its FORM size.
@@ -306,15 +355,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['take.aiff', await encode('take.aiff', 'pcm_s16be'), 'audio/aiff', 200, 'output'],
       ['extras.tar.gz', gzipSync(Buffer.alloc(1024)), 'application/gzip', 200, 'output'],
     ];
-    const opts = await workflow(t, [['first.mp4', VALID_MP4_BUFFER], ...extras, ['last.mp4', last]]);
-    const run = () => generateLocalVideo({ ...opts, notes: 'engine=' + engine });
-    for (const status of [200, 206]) {
-      for (const file of extras) {
-        file[3] = status;
-        file[6] = status === 206 ? { range: 'bytes 0-' + (file[1].length - 1) + '/' + file[1].length } : undefined;
-      }
-      assert.deepEqual((await run()).outputs.map(output => output.buffer), [VALID_MP4_BUFFER, last]);
-    }
+    const { run, last } = await checkVideoSidecars(t, engine, extras);
     const original = wma[1];
     wma[1] = execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=10:d=0.5',
       '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo:d=0.5', '-map', '1:a', '-map', '0:v',

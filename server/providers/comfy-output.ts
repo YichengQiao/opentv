@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
-import { resolveMediaBinaries } from '../media/ffmpeg.ts';
+import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { withMediaBuffer } from '../media/media-buffer.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { localImageMime } from './local-image-format.ts';
@@ -204,6 +204,10 @@ function isAudioOnlyOgg(buf: Buffer): boolean {
 
 function isArchiveSidecar(buffer: Buffer, header: string | null, filename: string) {
   const type = header?.split(';')[0].trim().toLowerCase();
+  if (buffer.length >= 1024 && buffer.length % 512 === 0 &&
+      (type === 'application/x-tar' || type === 'application/tar' || /\.tar$/i.test(filename))) {
+    return buffer.toString('latin1', 257, 262) === 'ustar' || buffer.every(byte => byte === 0);
+  }
   if (type === 'application/gzip' || type === 'application/x-gzip' || /\.(?:gz|tgz)$/i.test(filename)) {
     return buffer.length >= 18 && buffer[0] === 0x1f && buffer[1] === 0x8b && buffer[2] === 8;
   }
@@ -213,14 +217,15 @@ function isArchiveSidecar(buffer: Buffer, header: string | null, filename: strin
   return buffer.length >= 22 && (signature === 'PK\x03\x04' || signature === 'PK\x05\x06');
 }
 
-// WMA and WMV share the ASF container. The filename and MIME type cannot
-// distinguish a soundtrack from a movie with an audio stream first.
-async function isAudioOnlyAsf(buffer: Buffer, signal?: AbortSignal) {
+// A MIME type is a hint, not proof. ASF and Matroska can both start with
+// an audio stream and still contain a video track.
+const audioFormats = remakeFormats.audio + ',asf,aiff,caf,ac3,eac3,amr,ape,au,dts,w64,wv,tta';
+async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
   const { ffprobe } = await resolveMediaBinaries();
   if (!ffprobe) return false;
-  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, 'asf'));
+  const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, audioFormats));
   const streams = probe?.streams ?? [];
-  return streams.length > 0 && streams.every(stream => stream.codec_type === 'audio');
+  return streams.length > 0 && streams.every(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none');
 }
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
@@ -277,12 +282,14 @@ export async function collectComfyOutputs(
         continue;
       }
       const { buffer, header, sourceUrl } = file;
+      const mimeType = matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image) {
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
-        if (buffer.toString('hex', 0, 16) === '3026b2758e66cf11a6d900aa0062ce6c' && await isAudioOnlyAsf(buffer, signal)) continue;
+        const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
+        if ((audioHint || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&
+            buffer.toString('latin1', 0, 4) !== 'OggS' && await isAudioOnlySidecar(buffer, signal)) continue;
       }
-      const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType) {
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;
