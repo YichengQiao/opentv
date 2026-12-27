@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { callOpenTvMcpTool, createDefaultMcpDeps } from '../server/mcp/tools.ts';
 import { operationFailure } from '../server/workflows/http-jobs.ts';
 import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
+import { probeVideoNodes } from '../server/providers/local-video-preflight.ts';
 import { generateLocalVideo } from '../server/providers/local-video.ts';
 import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
@@ -46,6 +47,63 @@ async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = 
 const SaveVideo = { input: { required: { video: ['VIDEO'], format: ['COMFY_DYNAMICCOMBO_V3'] } } };
 const CreateVideo = { input: { required: { images: ['IMAGE'], fps: ['FLOAT'] }, optional: { audio: ['AUDIO'] } } };
 const h3 = { MiniMaxH3Loader: {}, MiniMaxH3Sampler: { output: ['IMAGE'] } };
+
+const framesOnly = { FreeVideoGenerate: { output: ['IMAGE'] } };
+const direct = { FreeVideoMiniMaxH3: { output: ['AUDIO', 'VIDEO'] } };
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const directFirst of [false, true]) {
+    test(engine + ' uses the native video output with the direct generator listed ' + (directFirst ? 'first' : 'last'), async t => {
+      const nodes = directFirst ? { ...direct, ...framesOnly } : { ...framesOnly, ...direct };
+      const graph = await submit(t, { ...nodes, SaveVideo }, engine);
+      assert.equal(graph[1].class_type, 'FreeVideoMiniMaxH3');
+      assert.deepEqual(graph[2].inputs.video, ['1', 1]);
+      assert.equal(await probeVideoNodes('http://localhost:8188', {}, new AbortController().signal), undefined);
+    });
+  }
+}
+
+test('keeps the first usable generator when both can save video', async t => {
+  const graph = await submit(t, { ...framesOnly, ...direct, CreateVideo, SaveVideo });
+  assert.equal(graph[1].class_type, 'FreeVideoGenerate');
+  assert.equal(graph[2].class_type, 'CreateVideo');
+});
+
+test('uses the standard H3 pair when only its loader offers the requested checkpoint', async t => {
+  const graph = await submit(t, {
+    FreeVideoGenerate: { output: ['IMAGE'], input: { required: { model: [['MiniMax-H3-Ref2VA']] } } },
+    ...h3, MiniMaxH3Loader: { input: { required: { model_name: [['MiniMax-H3-FL2VA']] } } },
+    CreateVideo, SaveVideo,
+  });
+  assert.equal(graph[1].class_type, 'MiniMaxH3Loader');
+  assert.equal(graph[1].inputs.model_name, 'MiniMax-H3-FL2VA');
+  assert.deepEqual(graph[3].inputs.images, ['2', 0]);
+});
+
+test('an unknown alternative checkpoint cannot override a missing model before upload', async t => {
+  const info = {
+    FreeVideoGenerate: { output: ['IMAGE'], input: { required: { model: [['MiniMax-H3-Ref2VA']] } } },
+    MiniMaxH3Generate: { output: ['VIDEO'], input: { required: { model: [['custom']] } } },
+    CreateVideo, SaveVideo, LoadImage: {},
+  };
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    return Response.json(info);
+  });
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=comfyui', model: 'local/minimax-h3-fl2va', prompt: 'test', image: VALID_PNG_BUFFER,
+    beforeDispatch: async () => { calls.push('dispatch'); },
+  }, {}), /FL2VA/);
+  assert.deepEqual(calls, ['/object_info']);
+});
+
+test('keeps the original warning when no other generator has a usable output', async t => {
+  const info = { ...framesOnly, MiniMaxH3Generate: { output: ['LATENT'] }, SaveVideo };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(info));
+  const warning = await probeVideoNodes('http://localhost:8188', {}, new AbortController().signal);
+  assert.deepEqual(warning?.missingVideoNodes, ['CreateVideo']);
+  assert.equal(fetch.mock.callCount(), 1);
+});
 
 test('ComfyUI turns sampler frames into a video before passing them to native SaveVideo', async t => {
   const graph = await submit(t, { ...h3, CreateVideo, SaveVideo });

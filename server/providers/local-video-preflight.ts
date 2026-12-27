@@ -126,25 +126,48 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   const keys = Object.keys(catalog);
   const known = keys.some(key => /^(?:MiniMaxH3|FreeVideo|LoadImage$|SaveVideo$|VHS_|KSampler$)/i.test(key)
     || (record(catalog[key]) && record(catalog[key].input)));
-  const freeVideoNode = keys.find(key => /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(key));
-  const loader = freeVideoNode ?? 'MiniMaxH3Loader';
   const complete = record(info) && known && !('error' in info) && Object.values(info).every(record);
-  const output = prepareComfyVideoOutput(complete ? catalog as ComfyObjectInfo : {}, freeVideoNode ?? 'MiniMaxH3Sampler');
+  const generators: (string | undefined)[] = keys.filter(key => /^(FreeVideoMiniMaxH3|FreeVideoGenerate|MiniMaxH3Generate)$/i.test(key));
+  // The standard loader/sampler pair is also an option on servers with FreeVideo installed.
+  if (!generators.length || (catalog.MiniMaxH3Loader && catalog.MiniMaxH3Sampler)) generators.push(undefined);
+
+  // Keep the existing preference, but check the other graphs before reporting a missing node.
+  // Only plan against this catalog. Never retry a submitted job.
+  let firstError: LocalVideoError | undefined;
+  const nodes = complete ? catalog as ComfyObjectInfo : undefined;
+  for (const freeVideoNode of generators) {
+    try {
+      const { output, checkpoint } = planGenerator(nodes, freeVideoNode, model, images);
+      // Don't replace an explicit model failure with a guess about another node's checkpoint.
+      if (!checkpoint && firstError?.code === 'local_video_engine_not_ready') continue;
+      const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
+      return { freeVideoNode, output, checkpoint: checkpoint ?? fallback };
+    } catch (error) {
+      if (!(error instanceof LocalVideoError)) throw error;
+      firstError ??= error;
+    }
+  }
+  throw firstError;
+}
+
+function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: string | undefined,
+  model: string, images: boolean) {
+  const loader = freeVideoNode ?? 'MiniMaxH3Loader';
+  const output = prepareComfyVideoOutput(catalog ?? {}, freeVideoNode ?? 'MiniMaxH3Sampler');
   if (output.image < 0 && output.video < 0) throw new LocalVideoError('invalid_request');
-  if (complete) {
+  if (catalog) {
     const required = freeVideoNode ? [loader] : [loader, 'MiniMaxH3Sampler'];
-    required.push(keys.includes('SaveVideo') || output.image < 0 ? 'SaveVideo' : 'VHS_VideoCombine');
+    required.push(catalog.SaveVideo || output.image < 0 ? 'SaveVideo' : 'VHS_VideoCombine');
     if (images) required.push('LoadImage');
-    const missing = required.filter(key => !keys.includes(key));
+    const missing = required.filter(key => !catalog[key]);
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
   }
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');
-  if (output.native && output.video < 0 && !catalog.CreateVideo && !catalog.VHS_VideoCombine) {
+  if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');
   }
-  const options = complete ? modelOptions(catalog[loader], freeVideoNode ? 'model' : 'model_name') : undefined;
-  const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
-  return { freeVideoNode, output, checkpoint: (options && resolveVideoModel(options, model, true)) ?? fallback };
+  const options = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name');
+  return { output, checkpoint: options && resolveVideoModel(options, model, true) };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
