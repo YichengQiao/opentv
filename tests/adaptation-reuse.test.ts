@@ -432,7 +432,7 @@ test('duplicating an intact draft tolerates damaged workflow or project metadata
 });
 
 test('concurrent builds fork a bound run and snapshot failures propagate', async t => {
-  const { service, store } = await fixture(t);
+  const { service, store, dir } = await fixture(t);
   const { analysis } = await service.analyzeReference({ storyText });
   const analysisId = analysis.id;
   const draft = await service.draftScript({ analysisId });
@@ -449,13 +449,21 @@ test('concurrent builds fork a bound run and snapshot failures propagate', async
   await assert.rejects(service.buildWorkflow({ analysisId, draft }), { code: 'EEXIST' });
   assert.equal((await store.listProjects()).length, 2);
   const retry = await service.duplicateRun(analysisId, a.runId!);
+  const workflowFile = path.join(dir, analysisId, 'runs', retry.runId!, 'workflow.json');
+  const marker = path.join(workflowFile, 'keep.txt');
   store.createProject = async input => {
     const result = await create(input);
-    await mkdir(path.join(store.projectsRoot, '.adaptations', analysisId, 'runs', retry.runId!, 'workflow.json'));
+    await mkdir(workflowFile);
+    await writeFile(marker, 'existing data');
     return result;
   };
-  await assert.rejects(service.buildWorkflow({ analysisId, runId: retry.runId }), { code: 'EISDIR' });
-  assert.equal((await store.listProjects()).length, 2);
+  await assert.rejects(service.buildWorkflow({ analysisId, runId: retry.runId }), {
+    code: process.platform === 'win32' ? 'EPERM' : 'EISDIR',
+    syscall: 'rename',
+    dest: workflowFile,
+  });
+  assert.equal(await readFile(marker, 'utf8'), 'existing data');
+  assert.deepEqual((await store.listProjects()).map(p => p.id).sort(), [a.projectId, b.projectId].sort());
 });
 
 test('list caps at 100 while exact reuse can still find an older source', async t => {
