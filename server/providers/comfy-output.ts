@@ -314,11 +314,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // unlabelled download could instead be a missing clip.
     const plain = type === 'text/plain' || (generic && typeof item.format === 'string' && /^text\/plain(?:;|$)/i.test(item.format.trim()));
     if (!text) return plain && /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
-    // A width of 416 is also an HTTP status. Only disambiguate a standalone
-    // number, never an explicit error heading or a document with a status field.
+    // Settings such as a frame count of 400 overlap HTTP status codes.
+    // Only disambiguate a standalone number under a known setting name.
     if ((generic || json || plain) && /^(?:[45]\d\d|"[45]\d\d")$/.test(text)) {
       const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
-      if (name === 'seed' || /^(?:(?:image|video|frame)[ _-]?)?(?:width|height)$/.test(name)) return true;
+      if (/^(?:seed|frame[ _-]?count|duration[ _-]?ms)$/.test(name)) return true;
+      if (/^(?:(?:image|video|frame)[ _-]?)?(?:width|height|resolution)$/.test(name)) return true;
     }
     if (yaml) {
       const doc = parseDocument(text, { logLevel: 'silent' });
