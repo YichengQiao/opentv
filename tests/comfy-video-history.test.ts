@@ -259,7 +259,8 @@ for (const engine of ['comfyui', 'freevideo']) {
       const mixed = await generateLocalVideo({ ...request, notes: 'engine=' + engine });
       assert.deepEqual(mixed.outputs.map(output => output.buffer), [gif, movie, clips[2]]);
       files.splice(0, files.length, ...clips.map((clip, i) => ({ filename: i + '.mp4', clip })));
-      for (const header of [undefined, 'application/octet-stream', 'application/x-download']) {
+      const container = ext === 'mkv' ? 'application/x-matroska' : 'application/x-msvideo';
+      for (const header of [undefined, 'application/octet-stream', 'application/x-download', container]) {
         await reset();
         files[1] = { filename: 'take.' + ext, clip: movie, header, format, status: 206 };
         await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
@@ -279,10 +280,44 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
+  it(engine + ' preserves every take on missing file responses before an ordered retry', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    for (const status of [200, 206]) {
+      for (const file of files) Object.assign(file, { status, complete: true });
+      for (const slot of [0, 1]) {
+        await reset();
+        const original = files[slot];
+        for (const message of [
+          'File does not exist', 'Failed to download video', 'Video file not found',
+          'The requested file does not exist.', 'Could not retrieve the video file',
+          'Failed to download the clip: missing output', 'Output file is missing', 'Video download failed',
+        ]) {
+          for (const [text, header] of [
+            [message, 'text/plain'], [JSON.stringify({ message }), 'application/json'],
+            [JSON.stringify({ detail: message }), 'application/octet-stream'],
+          ]) {
+            files[slot] = { filename: 'render', clip: Buffer.from(text), header, status, complete: true };
+            await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
+            assert.deepEqual(await read(), previous);
+          }
+        }
+        files[slot] = original;
+        await save();
+        assert.deepEqual(await read(), clips);
+      }
+    }
+  });
+
   it(engine + ' saves clips around untyped model and display settings', async t => {
     const { files, clips, save, read, reset } = await videoBatch(t, engine);
     for (const [filename, value] of [
       ['resolution', 'HD'], ['resolution', 'Full HD'], ['resolution', '720p (1280x720)'],
+      ['resolution', '4K UHD'], ['video_resolution', 'UHD 8K'], ['resolution', 'auto'],
+      ['size', '1920x1080 (16:9)'], ['frame_size', '1080p (Full HD)'], ['resolution', '2K (2048x1080)'],
+      ['model', 'flux-dev'], ['model', 'wan2.1'], ['model_name', 'sdxl_base_1.0'], ['checkpoint', 'Wan2.2-T2V-A14B'],
+      ['video_codec', 'H.265 (HEVC)'], ['codec', 'AVC (H.264)'], ['aspect_ratio', '9:16 (Portrait)'],
+      ['aspect_ratio', '16:9 (Landscape)'], ['aspect_ratio', '1:1 (Square)'], ['aspect_ratio', 'auto'],
+      ['prompt', 'File does not exist on a sign'], ['prompt', 'Failed to download video appears on a screen'],
       ['model', 'black-forest-labs/FLUX.1-dev'], ['duration', '00:05'], ['video_codec', 'H.264/AVC'],
     ]) {
       for (const header of [undefined, 'application/octet-stream']) {
@@ -294,8 +329,16 @@ for (const engine of ['comfyui', 'freevideo']) {
       }
     }
     const saved = await read();
-    files[1] = { filename: 'model', clip: Buffer.from('{"message":"Video not found"}') };
-    await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
-    assert.deepEqual(await read(), saved);
+    for (const [filename, text, format] of [
+      ['model', '{"message":"Video not found"}'], ['model', 'failed'], ['model', 'not-found'],
+      ['model', 'missing'], ['video_codec', 'file_not_found'], ['codec', 'AV1 (Failed)'],
+      ['model', 'File does not exist'], ['video_codec', 'Error'], ['resolution', '4K (Error)'],
+      ['render', 'flux-dev'], ['render', '4K UHD'], ['model', 'flux-dev', 'video/mp4'],
+      ['resolution', '1920x1080 (16:9)', 'video/webm'], ['aspect_ratio', '9:16 (Portrait)', 'video/mp4'],
+    ]) {
+      files[1] = { filename, clip: Buffer.from(text), format };
+      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, text);
+      assert.deepEqual(await read(), saved);
+    }
   });
 }

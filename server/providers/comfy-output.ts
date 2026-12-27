@@ -308,6 +308,18 @@ function isMetadata(value: unknown) {
   });
 }
 
+// Match a complete failure, not the same words inside a prompt. A gateway
+// may append a path after a colon or a short explanation after a dash.
+function isDownloadFailure(reason: string) {
+  const label = reason.replace(/\s+/g, ' ').split(/ [-\u2013\u2014] /, 1)[0].trim();
+  const subject = label
+    .replace(/^(?:(?:failed|unable) to|could not|cannot|can't) (?:download|retrieve|fetch|read|open|load|find|locate) /, '')
+    .replace(/ (?:(?:is |was |could )?not (?:be )?found|(?:does not|doesn't) exist|(?:is )?(?:missing|unavailable)|download failed)$/, '');
+  if (subject === label) return /^(?:file |video )?download (?:failed|failure|error)$/.test(label);
+  const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '');
+  return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url)$/.test(resource);
+}
+
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
 function isFailureHeading(text: string, statusField = false) {
@@ -328,9 +340,9 @@ function isFailureHeading(text: string, statusField = false) {
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
-  if (/^(?:missing url|url (?:not found|is missing)|failed to load video)$/.test(reason)) return true;
-  if (/^(?:page not found|video not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
-  if (/^(?:file not found|permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
+  if (isDownloadFailure(reason) || reason === 'missing url') return true;
+  if (/^(?:page not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
+  if (/^(?:permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
     // Keep prompt text such as "Error 404 on a neon sign" intact.
@@ -413,6 +425,35 @@ function structuredFormat(type: string) {
   if (type === 'application/xml' || type === 'text/xml') return 'xml';
 }
 
+function isSettingId(text: string) {
+  if (!/^\w[\w.+-]*(?:\/\w[\w.+-]*)?$/.test(text) || !/[a-z]/i.test(text)) return false;
+  const label = text.replace(/[_-]+/g, ' ');
+  return !/^(?:missing|unavailable|invalid|denied|offline)$/i.test(label) && !isFailureHeading(label, true);
+}
+
+// Exporters often add a second label in parentheses. Check both parts
+// against the named setting so a free-form failure cannot pass as a suffix.
+function isDisplaySetting(name: string, text: string) {
+  const match = /^([^()\r\n]+)(?:\(([^()\r\n]+)\))?$/.exec(text);
+  if (!match) return false;
+  const value = match[1].trim(), detail = match[2]?.trim();
+  const ratio = /^\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?$/;
+  if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name)) {
+    const resolution = (part: string) => /^\d+\s*[xX\u00d7]\s*\d+$/.test(part)
+      || /^(?:auto|sd|(?:full\s*|[fuq])?hd|\d{3,4}[pi]|\d{1,2}k)$/i.test(part)
+      || /^(?:\d{1,2}k\s+uhd|uhd\s+\d{1,2}k)$/i.test(part);
+    return resolution(value) && (detail === undefined || resolution(detail) || ratio.test(detail));
+  }
+  if (/^aspect[ _-]?ratio$/.test(name)) {
+    return (ratio.test(value) || /^auto$/i.test(value)) &&
+      (detail === undefined || /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i.test(detail));
+  }
+  if (/^(?:video[ _-]?)?codec$/.test(name)) {
+    return isSettingId(value) && (detail === undefined || isSettingId(detail));
+  }
+  return false;
+}
+
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
@@ -443,19 +484,15 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if (generic && !json) {
-      // These common settings are not JSON. Match both the name and value.
-      if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name) &&
-          /^(?:\d+\s*[xX\u00d7]\s*\d+|(?:(?:full\s*|[fuq])?hd|sd|\d{3,4}[pi]|\d{1,2}k)(?:\s*\(\d+\s*[xX\u00d7]\s*\d+\))?)$/i.test(text)) return true;
-      if (/^video[ _-]?codec$/.test(name) && /^[a-z][\w.-]*(?:\/[\w.-]+)?$/i.test(text)) return !isFailureHeading(text, true);
-      if (/^aspect[ _-]?ratio$/.test(name) && /^\d+\s*:\s*\d+$/.test(text)) return true;
+      if (isDisplaySetting(name, text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
       if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
         if (/^\d+(?:\.\d+)?\s*(?:ms|s|secs?|seconds?)$/i.test(text)) return true;
         if (/^\d+:(?:[0-5]\d:)?[0-5]\d(?:[.,]\d+)?$/.test(text)) return true;
       }
       if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name)) {
-        // Model registries also use owner/model identifiers without file extensions.
-        if (/^\w[\w.-]*\/\w[\w.-]*$/.test(text)) return isDocumentText(text);
+        // Both standalone IDs and owner/model IDs can lack an extension.
+        if (isSettingId(text)) return true;
         // Checkpoint pickers may append a short hash to the displayed path.
         const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
         if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
@@ -593,7 +630,9 @@ export async function collectComfyOutputs(
             buffer.toString('latin1', 0, 4) !== 'OggS') {
           const kind = await probeOutputKind(buffer, signal);
           if (kind === 'audio') continue;
-          if (!mimeType && isGenericDownloadType(type)) mimeType = kind;
+          // Container headers such as application/x-matroska are also
+          // usable when FFprobe has confirmed a real video track.
+          if (!mimeType && !/^(?:audio|image)\//.test(type)) mimeType = kind;
         }
       }
       if (mimeType) {
