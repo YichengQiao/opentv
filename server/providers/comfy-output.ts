@@ -225,11 +225,49 @@ async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
   if (!ffprobe) return false;
   const probe = await withMediaBuffer(buffer, 'audio', file => runFfprobe(ffprobe, file, buffer, signal, audioFormats));
   const streams = probe?.streams ?? [];
-  return streams.length > 0 && streams.every(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none');
+  // A cover image is reported as a video stream, even for an audio-only file.
+  return streams.some(stream => stream.codec_type === 'audio' && stream.codec_name && stream.codec_name !== 'none')
+    && !streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1);
+}
+
+// A document returned for a known video is still a failed clip. For untyped
+// outputs, require both a matching response type and a complete text body.
+function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
+  const type = header?.split(';')[0].trim().toLowerCase();
+  if (!type || !['application/json', 'application/xml', 'text/xml', 'text/vtt', 'text/plain'].includes(type)) return false;
+  if (declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
+    if (!text) return false;
+    if (type === 'application/json') {
+      const data = JSON.parse(text);
+      return data !== null && typeof data === 'object' && !('error' in data || 'errors' in data)
+        && data.status !== 'failed' && data.status !== 'error';
+    }
+    if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
+    if (type === 'text/plain') {
+      return !isVideoErrorDocument(buffer)
+        && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|forbidden\b|[45]\d\d\b)/i.test(text);
+    }
+    const xml = text.replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+    const root = /^<([\w:.-]+)(?:\s[^>]*)?\/?>/.exec(xml);
+    if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
+    return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
+  } catch (error) {
+    // Invalid UTF-8 or JSON cannot establish that the candidate is a document.
+    if (error instanceof TypeError || error instanceof SyntaxError) return false;
+    throw error;
+  }
+}
+
+function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
+  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : undefined;
+  return /\.gif$/i.test(filename) || outputLabel(mime, false) || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
-function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: boolean) {
+function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
+  const { filename, format } = item;
   const mime = typeof format === 'string' ? format.split(';')[0]?.trim().toLowerCase() : undefined;
   const ext = path.extname(filename).toLowerCase();
   if (!image) {
@@ -237,7 +275,7 @@ function couldBeOutput({ filename, format }: ComfyHistoryOutputItem, image: bool
     // audio or video, so keep its slot unless history identifies it as audio.
     if (ext === '.ogg') return !mime?.startsWith('audio/');
     // A custom node can label an MP4 as image/png. Check the filename independently.
-    if (ext === '.gif' || outputLabel(mime, image) || classifyDroppedFile(filename)?.assetKind === 'video') return true;
+    if (declaresVideo(item)) return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
@@ -285,6 +323,7 @@ export async function collectComfyOutputs(
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image) {
+        if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
         if ((audioHint || (!mimeType && checkSlot)) && buffer.length && !isVideoErrorDocument(buffer) &&

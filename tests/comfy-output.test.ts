@@ -294,6 +294,60 @@ async function checkVideoSidecars(t: TestContext, engine: string, extras: Candid
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  it(engine + ' accepts soundtracks with embedded cover art between two clips', async t => {
+    const { ffmpeg } = await resolveMediaBinaries();
+    assert.ok(ffmpeg);
+    const dir = await mkdtemp(join(tmpdir(), 'comfy-cover-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const cover = join(dir, 'cover.png');
+    await writeFile(cover, makeValidPng(0, 0, 255, 32, 32));
+    const extras: Candidate[] = [];
+    for (const [ext, codec, type] of [
+      ['mka', 'flac', 'audio/x-matroska'], ['flac', 'flac', 'audio/flac'],
+      ['mp3', 'libmp3lame', 'audio/mpeg'], ['m4a', 'aac', 'audio/mp4'],
+    ]) {
+      const file = join(dir, 'sound.' + ext);
+      const art = ext === 'mka' ? ['-attach', cover, '-metadata:s:t', 'mimetype=image/png']
+        : ['-i', cover, '-map', '0:a', '-map', '1:v', '-c:v', 'copy', '-disposition:v', 'attached_pic'];
+      execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=0.5',
+        ...art, '-c:a', codec, file]);
+      extras.push(['track-' + ext, await readFile(file), type, 200, 'output']);
+    }
+    await checkVideoSidecars(t, engine, extras);
+  });
+
+  it(engine + ' skips matching documents but preserves failed and incomplete video slots', async t => {
+    const json = Buffer.from('{"seed":42}');
+    const extras: Candidate[] = [
+      ['metadata', json, 'application/json; charset=utf-8', 200, 'output'],
+      ['workflow.metadata', json, 'application/json', 200, 'output'],
+      ['settings', Buffer.from('<?xml version="1.0"?><job><seed>42</seed></job>'), 'application/xml', 200, 'output'],
+      ['prompt', Buffer.from('A boat on a lake'), 'text/plain', 200, 'output'],
+      ['captions', Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\nHello\n'), 'text/vtt', 200, 'output'],
+    ];
+    await checkVideoSidecars(t, engine, extras);
+    for (const bad of [
+      ['take.mp4', json, 'application/json'],
+      ['middle', Buffer.from('render failed'), 'text/plain', 200, 'output', 'video/mp4'],
+      ['middle', Buffer.from('{"error":"missing clip"}'), 'application/json'],
+      ['middle', Buffer.from('{"seed":'), 'application/json'],
+      ['middle', Buffer.from('<html>not found</html>'), 'application/xml'],
+      ['middle', Buffer.from('not found'), 'text/vtt'],
+      ['middle', Buffer.from([0xff, 0, 1]), 'text/plain'],
+      ['middle', VALID_MP4_BUFFER.subarray(0, 32), 'text/plain', 206, 'output', undefined,
+        { range: 'bytes 0-31/' + VALID_MP4_BUFFER.length }],
+      ['middle', json, 'application/json', 206, 'output', undefined, { range: 'bytes 0-10/30' }],
+    ] satisfies Candidate[]) {
+      const opts = await workflow(t, [['first.mp4', mp4], bad, ['last.mp4', mp4]]);
+      await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }),
+        { code: 'LOCAL_OUTPUT_INVALID' }, bad[0] + ' ' + bad[2]);
+    }
+    // A misleading text label cannot turn a real MP4 into a prompt.
+    const opts = await workflow(t, [['first.mp4', mp4], ['middle', VALID_MP4_BUFFER, 'text/plain'], ['last.mp4', mp4]]);
+    const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+    assert.deepEqual(result.outputs.map(output => output.buffer), [mp4, VALID_MP4_BUFFER, mp4]);
+  });
+
   it(engine + ' identifies extensionless audio by its streams without dropping an audio-first movie', async t => {
     const { ffmpeg } = await resolveMediaBinaries();
     assert.ok(ffmpeg);
