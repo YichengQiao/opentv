@@ -369,6 +369,14 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['middle', Buffer.from('{"success":false}'), 'application/json'],
       ['middle', Buffer.from('nul'), 'application/json'],
       ['middle', Buffer.from('""'), 'application/octet-stream', 200, 'output', 'video/mp4'],
+      ['middle', Buffer.from('416'), 'application/json'],
+      ['width', Buffer.from('HTTP 416'), 'text/plain'],
+      ['height', Buffer.from('{"status":400}'), 'application/json'],
+      ['width', Buffer.from('416'), 'application/json', 200, 'output', 'video/mp4'],
+      ['middle', Buffer.alloc(0), 'text/plain'],
+      ['negative_prompt', Buffer.alloc(0), 'text/plain', 200, null, 'video/mp4'],
+      ['negative_prompt', Buffer.from('\n'), 'application/octet-stream'],
+      ['negative_prompt', Buffer.from('Error reading file'), 'text/plain'],
       ['middle', Buffer.from('404'), 'application/json'],
       ['middle', Buffer.from('500'), 'application/json'],
       ['middle', Buffer.from('{"status":512}'), 'application/json'],
@@ -436,8 +444,15 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
     const failed = await workflow(t, [['first.mp4', mp4], ['middle', Buffer.from('512'), 'application/json', 500], ['last.mp4', mp4]]);
     await assert.rejects(generateLocalVideo({ ...failed, notes: 'engine=' + engine }), /HTTP 500/);
-    const first = await workflow(t, [['first.mp4', Buffer.from('null')], ['last.mp4', mp4]]);
-    await assert.rejects(generateLocalVideo({ ...first, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
+    for (const first of [
+      ['first.mp4', Buffer.from('null')],
+      ['unknown', Buffer.from('416'), 'application/json'],
+      ['width', Buffer.from('HTTP 416'), 'text/plain', 200, null],
+      ['negative_prompt', Buffer.from('Error reading file'), 'text/plain'],
+    ] satisfies Candidate[]) {
+      const opts = await workflow(t, [first, ['last.mp4', mp4]]);
+      await assert.rejects(generateLocalVideo({ ...opts, notes: 'engine=' + engine }), { code: 'LOCAL_OUTPUT_INVALID' });
+    }
     // A misleading text label cannot turn a real MP4 into a prompt.
     const opts = await workflow(t, [['first.mp4', mp4], ['middle', VALID_MP4_BUFFER, 'text/plain'], ['last.mp4', mp4]]);
     const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
@@ -559,6 +574,28 @@ for (const engine of ['comfyui', 'freevideo']) {
       await service.generateVideo({ providerId, model: 'local-h3', prompt: 'rain', saveToPath });
       assert.deepEqual(await readFile(saveToPath), first);
       assert.deepEqual(await readFile(join(dir, status + '-2.mp4')), last);
+    }
+  });
+
+  it(engine + ' keeps clips in order around named dimensions and blank prompts', async t => {
+    const first: Candidate = ['first.mp4', mp4];
+    const last: Candidate = ['last.mp4', VALID_MP4_BUFFER];
+    for (const setting of [
+      ['width', Buffer.from('416'), 'application/json'],
+      ['height', Buffer.from('"400"'), 'application/octet-stream'],
+      ['frame_width', Buffer.from('400')],
+      ['seed', Buffer.from('500'), 'text/plain'],
+      ['prompt', Buffer.alloc(0), undefined, 200, 'output', 'text/plain'],
+      ['negative_prompt', Buffer.alloc(0), 'text/plain'],
+      ['negative-prompt.txt', Buffer.from(' \r\n'), 'text/plain; charset=utf-8'],
+    ] satisfies Candidate[]) {
+      for (const position of [0, 1, 2]) {
+        const files = [first, last];
+        files.splice(position, 0, setting);
+        const opts = await workflow(t, files);
+        const result = await generateLocalVideo({ ...opts, notes: 'engine=' + engine });
+        assert.deepEqual(result.outputs.map(o => o.buffer), [mp4, VALID_MP4_BUFFER]);
+      }
     }
   });
 

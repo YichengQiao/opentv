@@ -1,6 +1,6 @@
+import { isMap, isSeq, parseDocument } from 'yaml';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
-import { isMap, isSeq, parseDocument } from 'yaml';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -310,7 +310,16 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   if (type === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
-    if (!text) return false;
+    // A blank prompt needs both a setting name and a text label. An empty
+    // unlabelled download could instead be a missing clip.
+    const plain = type === 'text/plain' || (generic && typeof item.format === 'string' && /^text\/plain(?:;|$)/i.test(item.format.trim()));
+    if (!text) return plain && /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
+    // A width of 416 is also an HTTP status. Only disambiguate a standalone
+    // number, never an explicit error heading or a document with a status field.
+    if ((generic || json || plain) && /^(?:[45]\d\d|"[45]\d\d")$/.test(text)) {
+      const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
+      if (name === 'seed' || /^(?:(?:image|video|frame)[ _-]?)?(?:width|height)$/.test(name)) return true;
+    }
     if (yaml) {
       const doc = parseDocument(text, { logLevel: 'silent' });
       if (doc.errors.length || (!isMap(doc.contents) && !isSeq(doc.contents))) return false;
@@ -427,9 +436,9 @@ export async function collectComfyOutputs(
       if (batch === saved) invalidOutput ??= error;
       const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
       if (image && checkSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
-      // Empty leading placeholders do not occupy a slot. A text error for a declared
-      // video does, even if history omits the type or marks it null.
-      const videoSlot = !image && checkSlot && (outputs.length || (buffer.length && item.type));
+      // Only an empty leading placeholder can be ignored here. An unrecognized
+      // nonempty response still occupies a slot when history omits its type.
+      const videoSlot = !image && checkSlot && (outputs.length || buffer.length);
       if (failedClip || videoSlot) missingOutput ??= error;
     }
     if (outputs.length) {
