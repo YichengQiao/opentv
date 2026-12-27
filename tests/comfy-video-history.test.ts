@@ -311,6 +311,8 @@ for (const engine of ['comfyui', 'freevideo']) {
           'getaddrinfo ENOTFOUND example.invalid', 'getaddrinfo EAI_AGAIN provider.invalid',
           'connect ETIMEDOUT 192.0.2.10:443', 'connect ENETUNREACH 2001:db8::1:443 - Local (:::0)',
           'IncompleteRead(32 bytes read, 512 more expected)', 'Connection broken: IncompleteRead(32 bytes read)',
+          'terminated', 'TypeError: terminated', 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+          'Response body length does not match content-length header', 'Response content-length mismatch',
           'Incomplete response', 'Response ended prematurely', 'Response body length mismatch', 'Unexpected EOF',
           'peer closed connection without sending complete message body (incomplete chunked read)',
           "Client error '404 Not Found' for url 'https://example.invalid/clip.mp4'",
@@ -324,6 +326,33 @@ for (const engine of ['comfyui', 'freevideo']) {
           ]) {
             files[slot] = { filename: 'render', clip: Buffer.from(text), header, status, complete: true };
             await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, message);
+            assert.deepEqual(await read(), previous);
+          }
+        }
+        files[slot] = original;
+        await save();
+        assert.deepEqual(await read(), clips);
+      }
+    }
+  });
+
+  it(engine + ' preserves all takes on serialized transfer errors before an ordered retry', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    for (const status of [200, 206]) {
+      for (const file of files) Object.assign(file, { status, complete: true });
+      for (const slot of [0, 1]) {
+        await reset();
+        const original = files[slot];
+        for (const failure of [
+          { code: 'ECONNREFUSED', syscall: 'connect', address: '127.0.0.1', port: 8188 },
+          { code: 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH' }, { cause: { code: 'UND_ERR_SOCKET' } },
+          { code: 'ERR_STREAM_PREMATURE_CLOSE' }, { message: 'terminated' },
+          { detail: 'Response body length does not match content-length header' },
+        ]) {
+          const clip = Buffer.from(JSON.stringify(failure));
+          for (const header of ['application/json', 'application/octet-stream']) {
+            files[slot] = { filename: 'render', clip, header, status, complete: true };
+            await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, clip.toString());
             assert.deepEqual(await read(), previous);
           }
         }
@@ -376,6 +405,11 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['aspect_ratio', 'Landscape 16:9'], ['aspect_ratio', '1.85:1 widescreen'], ['aspect_ratio', '16 : 9 landscape'],
       ['model', 'Wan 2.1 (14B FP16)'], ['model_name', 'Wan2.1 (14B BF16)'],
       ['output_format', 'video/h264-mp4'], ['output-format', 'video/vp9-webm'],
+      ['pix_fmt', 'yuv420p'], ['pix_fmt', 'gbrp10le'], ['codec_name', 'h264'], ['codec_name', 'mpeg4'],
+      ['avg_frame_rate', '30000/1001'], ['r_frame_rate', '25/1'],
+      ['sample_aspect_ratio', '4:3'], ['display_aspect_ratio', '16:9'],
+      ['prompt', 'Terminated on a shop sign'], ['prompt', 'Response length mismatch on a billboard'],
+      ['prompt', '{"code":500,"seed":42}'], ['prompt', '{"code":"SCENE_404","prompt":"terminated"}'],
       ['pixel_format', 'yuv420p'], ['pixel_format', 'yuv420p10le'], ['pixel_format', 'rgb24'],
       ['output_format', 'image/gif'], ['output-format', 'image/webp'],
       ['pixel_format', 'gray16le'], ['pixel_format', 'gbrp'], ['pixel-format', 'gbrap10le'],
@@ -414,6 +448,13 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['model', 'Connection refused'], ['model_name', 'Request canceled'], ['model', 'Connection reset by peer'],
       ['model', 'Request timed out'], ['model', 'connection_refused'], ['model', 'request-cancelled'],
       ['model', 'socket hang up'], ['model', 'Wan 2.1 (14B Error)'], ['model', 'Wan 2.1 (fetch failed)'],
+      ['pix_fmt', 'gray99le'], ['codec_name', 'ECONNREFUSED'], ['codec_name', 'UND_ERR_SOCKET'],
+      ['codec_name', 'terminated'], ['avg_frame_rate', '24/0'], ['r_frame_rate', '24/1 failed'],
+      ['sample_aspect_ratio', '1:0'], ['display_aspect_ratio', '16:9 (Error)'],
+      ['render', 'h264'], ['render', '30000/1001'], ['render', '1:1'],
+      ['pix_fmt', 'yuv420p', 'video/mp4'], ['codec_name', 'h264', 'video/mp4'],
+      ['r_frame_rate', '25/1', 'video/mp4'], ['avg_frame_rate', '30000/1001', 'video/mp4'],
+      ['sample_aspect_ratio', '4:3', 'video/mp4'], ['display_aspect_ratio', '16:9', 'video/mp4'],
       ['pixel_format', 'fetch failed'], ['output_format', 'video/error'], ['output_format', 'video/not-found'],
       ['output_format', 'video/fetch-failed'], ['output_format', 'socket_hang_up'], ['pixel_format', 'yuv420p error'],
       ['aspect_ratio', '16/0 landscape'], ['aspect_ratio', '16:9 failed'], ['aspect_ratio', '16/9 (Error)'],

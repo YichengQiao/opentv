@@ -3,6 +3,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
+import { isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -314,6 +315,7 @@ function isMetadata(value: unknown) {
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
       'msg' in issue && typeof issue.msg === 'string')) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
+    if (isTransferCode(entry?.code) || isTransferCode(entry?.cause?.code)) return false;
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
@@ -344,33 +346,6 @@ function isDownloadFailure(line: string) {
   const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '')
     .replace(/ (?:from |at |for )?<path>$/, '');
   return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
-}
-
-// HTTP clients can include a URL in the diagnostic. Check the structured
-// prefix before splitting on colons, then match short transport errors in full.
-function isTransferFailure(line: string) {
-  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror):\s*/i, '');
-  if (/^(?:client|server) error\s+(['"])[45]\d\d\b.*\1\s+for url\b/i.test(message)) return true;
-  if (/^[45]\d\d,\s*message\s*=.*,\s*url\s*=/i.test(message)) return true;
-  // Node includes the remote endpoint and sometimes the local bind address.
-  // Match one endpoint before splitting on colons so IPv6 survives and
-  // prompts such as "connect ECONNREFUSED on a monitor" remain ordinary text.
-  const detail = message.replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/i, '');
-  const network = detail.replace(/^(?:read|write|connect|getaddrinfo) /i, '');
-  const code = network.split(/[ :]/, 1)[0];
-  if (/^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNABORTED)$/i.test(code)) {
-    const suffix = network.slice(code.length);
-    if (!suffix || suffix.startsWith(':') || /^ [\w.:%[\]-]+(?: - Local \([^)]+\))?$/i.test(suffix)) return true;
-  }
-  // urllib3 can wrap IncompleteRead in a tuple. HTTP clients can also
-  // return a short body diagnostic without an HTTP error status.
-  if (/^(?:\(['"])?(?:connection broken:\s*)?IncompleteRead\(\d+ bytes read\b/i.test(detail)) return true;
-  if (/^peer closed connection without sending complete message body\b/i.test(detail)) return true;
-  const heading = detail.split(':', 1)[0].trim();
-  if (/^(?:socket hang up|socket closed unexpectedly|other side closed|premature close|unexpected eof|aborted)$/i.test(heading)) return true;
-  if (/^(?:incomplete (?:response(?: body)?|chunked read|read|download|transfer)|response (?:ended prematurely|body length mismatch|incomplete)|connection broken)$/i.test(heading)) return true;
-  const transfer = /^(?:connection|request|fetch|download|transfer|network|socket) (?:was )?(.+)$/i.exec(heading);
-  return !!transfer && /^(?:failed|failure|error|refused|reset(?: by peer)?|closed|aborted|cancell?ed|timed out|timeout|interrupted)$/i.test(transfer[1]);
 }
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
@@ -485,6 +460,7 @@ function structuredFormat(type: string) {
 
 function isSettingId(text: string) {
   if (!/^\w[\w.+-]*(?:\/\w[\w.+-]*)?$/.test(text) || !/[a-z]/i.test(text)) return false;
+  if (isTransferCode(text)) return false;
   const label = text.replace(/[_-]+/g, ' ');
   return !/^(?:missing|unavailable|invalid|denied|offline)$/i.test(label) && !isFailureHeading(label, true);
 }
@@ -538,6 +514,12 @@ function isDisplaySetting(name: string, text: string) {
     };
     return resolution(value) && (detail === undefined || resolution(detail) || ratio(detail));
   }
+  // FFprobe exports individual stream fields as plain values. Keep the
+  // field name and grammar paired so a diagnostic cannot fill a clip slot.
+  if (name === 'pix_fmt') return detail === undefined && isPixelFormat(value);
+  if (name === 'codec_name') return detail === undefined && /^\w+$/.test(value) && isSettingId(value);
+  if (name === 'r_frame_rate' || name === 'avg_frame_rate') return detail === undefined && /^\d+\/[1-9]\d*$/.test(value);
+  if (name === 'sample_aspect_ratio' || name === 'display_aspect_ratio') return detail === undefined && ratio(value);
   if (/^aspect[ _-]?ratio$/.test(name)) {
     const orientation = /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i;
     if (detail === undefined) {
