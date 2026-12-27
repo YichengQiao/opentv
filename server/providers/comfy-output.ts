@@ -259,7 +259,10 @@ function isMetadata(value: unknown) {
     if (typeof entry === 'string') return !entry.trim() || isDocumentText(entry.trim());
     if (entry?.success === false) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
-    if (/^(?:failed|error|[45]\d\d)$/i.test(String(entry?.status))) return false;
+    const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
+    // A custom node may export a code as data. An HTTP code with an error message is a failed response.
+    if (entry?.message || entry?.detail) statuses.push(entry.code);
+    if (statuses.some(status => /^(?:failed|error|[45]\d\d)$/i.test(String(status).trim()))) return false;
     return [entry?.message, entry?.detail].every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
   });
 }
@@ -296,6 +299,27 @@ function isDocumentText(text: string) {
   return !!text && !/^(?:<!doctype|<html\b|<error\b|http\/[\d.]+\s+[45]\d\d\b)/i.test(text) && !isFailureHeading(text);
 }
 
+// Without a MIME type, require complete cues before skipping an extensionless download.
+function isSubtitleDocument(text: string) {
+  const blocks = text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/);
+  const vtt = /^WEBVTT(?:\s|$)/.test(text);
+  if (vtt) blocks.shift();
+  const timing = vtt
+    ? /^(?:\d{2,}:)?\d\d:\d\d\.\d{3}\s+-->\s+(?:\d{2,}:)?\d\d:\d\d\.\d{3}(?:\s+.*)?$/
+    : /^\d{2,}:\d\d:\d\d,\d{3}\s+-->\s+\d{2,}:\d\d:\d\d,\d{3}$/;
+  let cues = 0;
+  for (const block of blocks) {
+    if (vtt && /^(?:NOTE|STYLE|REGION)(?:\s|$)/.test(block)) continue;
+    const lines = block.split('\n');
+    // WebVTT allows a cue identifier and SRT usually has a sequence number.
+    const index = lines[0]!.includes('-->') ? 0 : 1;
+    if (!vtt && index && !/^\d+$/.test(lines[0]!)) return false;
+    if (lines.length < index + 2 || !timing.test(lines[index]!.trim())) return false;
+    cues++;
+  }
+  return cues > 0;
+}
+
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
@@ -313,13 +337,21 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // A blank prompt needs both a setting name and a text label. An empty
     // unlabelled download could instead be a missing clip.
     const plain = type === 'text/plain' || (generic && typeof item.format === 'string' && /^text\/plain(?:;|$)/i.test(item.format.trim()));
-    if (!text) return plain && /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
-    // Settings such as a frame count of 400 overlap HTTP status codes.
-    // Only disambiguate a standalone number under a known setting name.
-    if ((generic || json || plain) && /^(?:[45]\d\d|"[45]\d\d")$/.test(text)) {
+    const prompt = /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
+    if (!text) return plain && prompt;
+    // A finite JSON number can be written as 500, 500.0 or 5e2. Only a named
+    // setting distinguishes these values from an ambiguous HTTP status.
+    if ((generic || json || plain) && /^(?:-?\d[\d.eE+-]*|"[45]\d\d")$/.test(text)) {
       const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
-      if (/^(?:seed|frame[ _-]?count|duration[ _-]?ms)$/.test(name)) return true;
-      if (/^(?:(?:image|video|frame)[ _-]?)?(?:width|height|resolution)$/.test(name)) return true;
+      if (/^(?:seed|frame[ _-]?count|duration[ _-]?ms)$/.test(name) ||
+          /^(?:(?:image|video|frame)[ _-]?)?(?:width|height|resolution)$/.test(name)) {
+        return text.startsWith('"') || Number.isFinite(JSON.parse(text));
+      }
+    }
+    if (generic) {
+      if (/^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
+      // Keep JSON error envelopes on the structured path, even under a prompt filename.
+      if (prompt && !/^(?:"|\{\s*"|\[\s*["{]|-?\d[\d.eE+-]*$)/.test(text)) return isDocumentText(text);
     }
     if (yaml) {
       const doc = parseDocument(text, { logLevel: 'silent' });
