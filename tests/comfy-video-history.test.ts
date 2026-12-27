@@ -291,6 +291,13 @@ for (const engine of ['comfyui', 'freevideo']) {
           'File does not exist', 'Failed to download video', 'Video file not found',
           'The requested file does not exist.', 'Could not retrieve the video file',
           'Failed to download the clip: missing output', 'Output file is missing', 'Video download failed',
+          'Failed to download video (HTTP 404)', 'Video download failed [502 Bad Gateway]',
+          'Could not retrieve the video file (status code: 410)', 'File "clip.mp4" does not exist',
+          "File 'shots/take 2.mp4' was not found", 'Video file "D:\\clips\\take 3.webm" not found',
+          'Failed to download video from https://example.invalid/clip.mp4 (HTTP 404)',
+          'Failed to fetch https://example.invalid/clip.mp4', 'Cannot open file "clip.mp4"',
+          'Failed to download video from URL: https://example.invalid/movie', 'File clip.mp4 not found',
+          '"File does not exist."',
         ]) {
           for (const [text, header] of [
             [message, 'text/plain'], [JSON.stringify({ message }), 'application/json'],
@@ -308,11 +315,39 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
+  it(engine + ' checks extensionless text and JSON history entries before skipping them', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    for (const [format, failure, document] of [
+      ['text/plain', 'File does not exist', 'File "clip.mp4" does not exist on a sign'],
+      ['application/json', '{"detail":"Failed to download video (HTTP 404)"}', '{"prompt":"File does not exist"}'],
+    ]) {
+      for (const slot of [0, 1]) {
+        const original = files[slot];
+        for (const header of [undefined, 'application/octet-stream', format]) {
+          await reset();
+          files[slot] = { filename: 'render', format, header, status: 206, complete: true, clip: Buffer.from(failure) };
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+          files[slot].clip = Buffer.from(document);
+          await save();
+          assert.deepEqual(await read(), [clips[1 - slot], clips[2], previous[2]]);
+        }
+        files[slot] = original;
+        await save();
+        assert.deepEqual(await read(), clips);
+      }
+    }
+  });
+
   it(engine + ' saves clips around untyped model and display settings', async t => {
     const { files, clips, save, read, reset } = await videoBatch(t, engine);
     for (const [filename, value] of [
       ['resolution', 'HD'], ['resolution', 'Full HD'], ['resolution', '720p (1280x720)'],
       ['resolution', '4K UHD'], ['video_resolution', 'UHD 8K'], ['resolution', 'auto'],
+      ['resolution', '1080p HD'], ['size', 'Full HD 1080p'], ['frame_size', '2160p UHD (3840x2160)'],
+      ['aspect_ratio', 'Portrait (9:16)'], ['aspect-ratio', 'Landscape (16:9)'], ['aspect_ratio', 'Square (1:1)'],
+      ['model', 'Wan2.1 T2V 14B'], ['model_name', 'Stable Video Diffusion XT'], ['checkpoint', 'Wan 2.2 I2V A14B (FP8)'],
+      ['prompt', 'Failed to download video (HTTP 404) on a poster'], ['prompt', 'File "clip.mp4" does not exist in this story'],
       ['size', '1920x1080 (16:9)'], ['frame_size', '1080p (Full HD)'], ['resolution', '2K (2048x1080)'],
       ['model', 'flux-dev'], ['model', 'wan2.1'], ['model_name', 'sdxl_base_1.0'], ['checkpoint', 'Wan2.2-T2V-A14B'],
       ['video_codec', 'H.265 (HEVC)'], ['codec', 'AVC (H.264)'], ['aspect_ratio', '9:16 (Portrait)'],
@@ -334,6 +369,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['model', 'missing'], ['video_codec', 'file_not_found'], ['codec', 'AV1 (Failed)'],
       ['model', 'File does not exist'], ['video_codec', 'Error'], ['resolution', '4K (Error)'],
       ['render', 'flux-dev'], ['render', '4K UHD'], ['model', 'flux-dev', 'video/mp4'],
+      ['model', 'Failed to download video (HTTP 404)'], ['model', 'Model not found'], ['model', 'Bad Gateway'],
+      ['model', 'Model does not exist'], ['prompt', 'Failed to download video from https://example.invalid/movie'],
+      ['render', 'Wan2.1 T2V 14B'], ['render', 'Portrait (9:16)'], ['resolution', '1080p Error'],
+      ['model', 'Wan2.1 T2V 14B', 'video/mp4'], ['aspect_ratio', 'Portrait (9:16)', 'video/mp4'],
       ['resolution', '1920x1080 (16:9)', 'video/webm'], ['aspect_ratio', '9:16 (Portrait)', 'video/mp4'],
     ]) {
       files[1] = { filename, clip: Buffer.from(text), format };

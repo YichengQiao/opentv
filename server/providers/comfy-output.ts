@@ -308,16 +308,24 @@ function isMetadata(value: unknown) {
   });
 }
 
-// Match a complete failure, not the same words inside a prompt. A gateway
-// may append a path after a colon or a short explanation after a dash.
-function isDownloadFailure(reason: string) {
-  const label = reason.replace(/\s+/g, ' ').split(/ [-\u2013\u2014] /, 1)[0].trim();
+// Normalize diagnostic arguments before splitting on a colon. A quoted
+// filename, Windows drive, URL or HTTP status can contain one. Keep the
+// rest of the line so a prompt describing an error still counts as prose.
+function isDownloadFailure(line: string) {
+  const label = line.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '')
+    .replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/, '')
+    .replace(/ (?:\(|\[)(?:http(?:\/[\d.]+)? )?(?:status(?: code)?[:=]? )?[45]\d\d(?: [\w -]+)?[)\]]$/, '')
+    .replace(/"[^"]+"|'[^']+'|(?:https?:\/\/|[a-z]:[\\/]|\/)\S+/g, '<path>')
+    .replace(/\b(?:from |at )?url:?\s+<path>/g, '<path>')
+    .replace(/(?:^| )\S+\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/g, ' <path>')
+    .split(/:| [-\u2013\u2014] /, 1)[0].trim();
   const subject = label
     .replace(/^(?:(?:failed|unable) to|could not|cannot|can't) (?:download|retrieve|fetch|read|open|load|find|locate) /, '')
     .replace(/ (?:(?:is |was |could )?not (?:be )?found|(?:does not|doesn't) exist|(?:is )?(?:missing|unavailable)|download failed)$/, '');
-  if (subject === label) return /^(?:file |video )?download (?:failed|failure|error)$/.test(label);
-  const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '');
-  return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url)$/.test(resource);
+  if (subject === label) return /^(?:file |video )?download (?:failed|failure|error)(?: (?:for |from )?<path>)?$/.test(label);
+  const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '')
+    .replace(/ (?:from |at |for )?<path>$/, '');
+  return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
 }
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
@@ -325,7 +333,10 @@ function isDownloadFailure(reason: string) {
 function isFailureHeading(text: string, statusField = false) {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
-  text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/^["']+|["'.!?]+$/g, '').trim();
+  text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
+  const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
+  if (isDownloadFailure(line)) return true;
+  text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
@@ -340,7 +351,7 @@ function isFailureHeading(text: string, statusField = false) {
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
-  if (isDownloadFailure(reason) || reason === 'missing url') return true;
+  if (reason === 'missing url') return true;
   if (/^(?:page not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
@@ -439,14 +450,20 @@ function isDisplaySetting(name: string, text: string) {
   const value = match[1].trim(), detail = match[2]?.trim();
   const ratio = /^\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?$/;
   if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name)) {
-    const resolution = (part: string) => /^\d+\s*[xX\u00d7]\s*\d+$/.test(part)
-      || /^(?:auto|sd|(?:full\s*|[fuq])?hd|\d{3,4}[pi]|\d{1,2}k)$/i.test(part)
-      || /^(?:\d{1,2}k\s+uhd|uhd\s+\d{1,2}k)$/i.test(part);
+    const resolution = (part: string) => {
+      if (/^(?:auto|\d+\s*[xX\u00d7]\s*\d+)$/i.test(part)) return true;
+      const size = /^(?:\d{1,2}k|\d{3,4}[pi])$/i;
+      const quality = /^(?:sd|(?:full|[fuq])?hd)$/i;
+      const labels = part.replace(/full\s+hd/i, 'FHD').split(/\s+/);
+      if (labels.length === 1) return size.test(labels[0]) || quality.test(labels[0]);
+      return labels.length === 2 && labels.some(label => size.test(label)) && labels.some(label => quality.test(label));
+    };
     return resolution(value) && (detail === undefined || resolution(detail) || ratio.test(detail));
   }
   if (/^aspect[ _-]?ratio$/.test(name)) {
-    return (ratio.test(value) || /^auto$/i.test(value)) &&
-      (detail === undefined || /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i.test(detail));
+    const orientation = /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i;
+    if (orientation.test(value)) return detail !== undefined && ratio.test(detail);
+    return (ratio.test(value) || /^auto$/i.test(value)) && (detail === undefined || orientation.test(detail));
   }
   if (/^(?:video[ _-]?)?codec$/.test(name)) {
     return isSettingId(value) && (detail === undefined || isSettingId(detail));
@@ -493,6 +510,11 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       if (/^(?:model|checkpoint|ckpt|vae|unet|clip|lora)(?:[ _-]?name)?$/.test(name)) {
         // Both standalone IDs and owner/model IDs can lack an extension.
         if (isSettingId(text)) return true;
+        // Model pickers also export display names with a family, version,
+        // parameter count and optional precision, e.g. Wan2.1 T2V 14B (FP8).
+        const displayName = /^[\p{L}\p{N}][\p{L}\p{N}_.+-]*(?: +[\p{L}\p{N}_.+-]+)+(?: +\([\w.+-]+\))?$/u;
+        const diagnostic = /\b(?:failed|failure|error|missing|unavailable|invalid|denied|not found|timeout|does not exist)\b/i;
+        if (displayName.test(text) && /\p{L}/u.test(text) && !diagnostic.test(text) && !isFailureHeading(text, true)) return true;
         // Checkpoint pickers may append a short hash to the displayed path.
         const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
         if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
@@ -531,7 +553,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       }
     }
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
-    if (generic || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
+    if ((generic && !plain) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
     if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
     if (type === 'application/x-subrip' || type === 'text/srt' || type === 'text/x-srt') {
       return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);
@@ -563,6 +585,9 @@ function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
     // Validate structured history entries even when text/* would classify
     // them as scripts. A malformed document may be a provider failure.
     if (mime && structuredFormat(mime)) return true;
+    // Extensionless text and JSON can be an error in a clip's slot. Validate
+    // the complete body before accepting the history label as a document.
+    if (!ext && (mime === 'text/plain' || mime === 'application/json' || mime === 'text/json')) return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
