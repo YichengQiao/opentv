@@ -1,4 +1,3 @@
-import { Dispatcher1Wrapper, getGlobalDispatcher } from 'undici';
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
 import { inspectLocalVideoOutput } from '../media/validate-media.ts';
 import { compatibleFetch } from './compatible.ts';
@@ -131,6 +130,8 @@ export async function readLocalVideoDownload(response: Response, sourceUrl: stri
 const transfers = new WeakMap<Response, { bytes: number }>();
 
 export async function fetchLocalOutput(url: string, init: RequestInit) {
+  // Keep the download dispatcher out of the desktop sidecar's startup bundle.
+  const { Dispatcher1Wrapper, getGlobalDispatcher } = (await import('undici')).default;
   let current: { bytes: number } | undefined;
   const dispatcher = new Dispatcher1Wrapper(getGlobalDispatcher().compose(dispatch => (opts, handler) => {
     // A redirect starts a new transfer. Only the final response's bytes count.

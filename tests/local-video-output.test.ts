@@ -61,7 +61,6 @@ for (const engine of ['tela', 'sglang'] as const) {
     const mdat = damaged.indexOf('mdat');
     assert.ok(mdat > 0);
     damaged.fill(0, mdat + 4);
-    const audioOnly = await encode('mp4', 'aac');
     // The first gzip member alone decodes to a playable one-second MP4.
     const movie = execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x64:rate=25',
       '-t', '4', '-c:v', 'libx264', '-g', '25', '-sc_threshold', '0', '-movflags',
@@ -73,6 +72,7 @@ for (const engine of ['tela', 'sglang'] as const) {
       '-pix_fmt', 'yuv420p', 'pipe:1'], { input: clip }).length, 64 * 64 * 3 / 2 * 25);
     const firstMember = gzipSync(clip);
     const entire = Buffer.concat([firstMember, gzipSync(movie.subarray(cut))]);
+    const audioOnly = await encode('mp4', 'aac');
     let sample = damaged;
     // An empty MP4 free box distinguishes the two clips without changing the frames.
     const alternate = Buffer.concat([VALID_MP4_BUFFER, Buffer.from('0000000866726565', 'hex')]);
@@ -210,12 +210,6 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.equal(await readFile(second, 'utf8'), 'second take');
     }
 
-    result = { video_url: '/full.gz' };
-    calls.length = 0;
-    await run();
-    assert.deepEqual(await readFile(target), movie);
-    assert.deepEqual(calls, ['POST /v1/videos', 'GET /full.gz', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
-
     for (const [format, codec] of [['ogg', 'libtheora'], ['avi', 'mpeg4'], ['mpegts', 'mpeg2video']]) {
       sample = await encode(format, codec);
       result = { video_url: '/sample' };
@@ -224,6 +218,12 @@ for (const engine of ['tela', 'sglang'] as const) {
       assert.deepEqual(await readFile(target), sample);
       assert.deepEqual(calls, ['POST /v1/videos', 'GET /sample', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
     }
+
+    result = { video_url: '/full.gz' };
+    calls.length = 0;
+    await run();
+    assert.deepEqual(await readFile(target), movie);
+    assert.deepEqual(calls, ['POST /v1/videos', 'GET /full.gz', ...(engine === 'tela' ? ['DELETE /v1/videos/job'] : [])]);
 
     // A single empty inline field can be a placeholder for a separate download.
     content = 'video';
