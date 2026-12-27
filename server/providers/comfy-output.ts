@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
@@ -230,29 +231,45 @@ async function isAudioOnlySidecar(buffer: Buffer, signal?: AbortSignal) {
     && !streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1);
 }
 
+const httpErrors = new Set(Object.entries(STATUS_CODES).flatMap(([code, reason]) =>
+  Number(code) >= 400 && reason ? [reason.toLowerCase()] : []));
+
+function hasReportedError(value: unknown) {
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === 'object') return Object.keys(value).length > 0;
+  return Boolean(value);
+}
+
 // A document returned for a known video is still a failed clip. For untyped
-// outputs, require both a matching response type and a complete text body.
+// outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
   const type = header?.split(';')[0].trim().toLowerCase();
-  if (!type || !['application/json', 'application/xml', 'text/xml', 'text/vtt', 'text/plain'].includes(type)) return false;
+  if (!type || type === 'text/html' || (!type.startsWith('text/') &&
+      !['application/json', 'application/xml', 'application/x-subrip'].includes(type))) return false;
   if (declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
     if (!text) return false;
-    if (type === 'application/json') {
+    if (type === 'application/json' || type === 'text/json' || text.startsWith('{')) {
       const data = JSON.parse(text);
-      return data !== null && typeof data === 'object' && !('error' in data || 'errors' in data)
-        && data.status !== 'failed' && data.status !== 'error';
+      return data !== null && typeof data === 'object' && !hasReportedError(data.error)
+        && !hasReportedError(data.errors) && data.status !== 'failed' && data.status !== 'error';
     }
     if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
-    if (type === 'text/plain') {
-      return !isVideoErrorDocument(buffer)
-        && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|forbidden\b|[45]\d\d\b)/i.test(text);
+    if (type === 'application/x-subrip' || type === 'text/srt' || type === 'text/x-srt') {
+      return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);
     }
-    const xml = text.replace(/^<\?xml\s[^>]*\?>\s*/i, '');
-    const root = /^<([\w:.-]+)(?:\s[^>]*)?\/?>/.exec(xml);
-    if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
-    return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
+    if (type === 'application/xml' || type === 'text/xml') {
+      const xml = text.replace(/<!--[\s\S]*?-->/g, '').trim().replace(/^<\?xml\s[^>]*\?>\s*/i, '');
+      const root = /^<([\w:.-]+)(?:\s[^>]*)?\/?>/.exec(xml);
+      if (!root || /^(?:html|error|errors)$/i.test(root[1])) return false;
+      return root[0].endsWith('/>') ? xml === root[0] : xml.endsWith('</' + root[1] + '>');
+    }
+    // A proxy may return a reason phrase with HTTP 200. Match the heading
+    // without treating "Locked camera", [shot] or <lora:...> as errors.
+    const heading = text.split(/[\r\n:]/, 1)[0].trim().toLowerCase();
+    return !httpErrors.has(heading) && !/^(?:<!doctype|<html\b|<error\b|\[\s*\{)/i.test(text)
+      && !/^(?:error\b|(?:render|generation|request) failed\b|not found\b|access denied\b|forbidden\b|[45]\d\d\b)/i.test(text);
   } catch (error) {
     // Invalid UTF-8 or JSON cannot establish that the candidate is a document.
     if (error instanceof TypeError || error instanceof SyntaxError) return false;
