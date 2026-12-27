@@ -1745,9 +1745,9 @@ export class WorkflowExecutor {
     context.referenceReview = referenceReview;
     if (context.videoInputs) trace?.frames(!!firstFramePath, !!lastFramePath);
     const hasExtraReference = upstream.referenceImagePaths.some(ref => ref !== firstFramePath && ref !== lastFramePath);
-    // Missing files can mask a permanent frame limit during preflight. Always read them before dispatch.
-    const checkFrameLimit = checkingLimits && videoMode === 'image-to-video' && firstFramePath && hasExtraReference;
-    if (!checkFrameLimit) {
+    // A missing file can mask a permanent image limit. Fail-fast and dispatch still read the inputs.
+    const checkImageLimit = checkingLimits && (videoMode === 'reference-to-video' || (firstFramePath && hasExtraReference));
+    if (!checkImageLimit) {
       const mediaItems = consumedMediaItems(effectiveNode, upstream, videoMode, firstFramePath, lastFramePath);
       await generationStep('read', () => validateInputMedia(this.providers, effectiveNode, context, upstream, mediaItems, videoMode, !!implicit, signal));
     }

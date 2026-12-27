@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { checkCompatibleLimits } from '../server/providers/provider-support.ts';
 import { compatibleCatalog } from '../shared/compatible-capabilities.ts';
+import { validationMessage } from '../shared/node-validation.ts';
 import { WorkflowExecutor } from '../server/workflows/executor.ts';
 import { createWorkflowProviderAdapter, ModelUnavailableError } from '../server/providers/store.ts';
 import { createServer } from './fixtures/server.ts';
@@ -133,7 +134,7 @@ async function frameWorkflow(t: TestContext, limit: number | null) {
       providerId, model: 'clip', prompt: 'Rain', mode,
     } });
     await studio.store.connectNodes(...ids, { source, target: node.id,
-      targetHandle: mode === 'image-to-video' ? 'first_frame' : 'ref_image' });
+      targetHandle: mode === 'reference-to-video' ? 'ref_image' : 'first_frame' });
     return node.id;
   };
   const lock = async (refAssetPath?: string, refNodeId?: string) => {
@@ -193,11 +194,11 @@ for (const stop of [true, false]) {
   });
 }
 
-async function missingImageWorkflow(t: TestContext) {
+async function missingImageWorkflow(t: TestContext, mode = 'image-to-video') {
   const workflow = await frameWorkflow(t, 4);
   const { image, video, inputAssets, store, ids } = workflow;
   const source = await image('Batch', 2);
-  const shot = await video(source, 'image-to-video');
+  const shot = await video(source, mode);
   await store.updateNode(...ids, shot, { data: { inputAssets: [inputAssets[0]] } });
   await rm(await store.resolveAssetAbsolutePath(ids[0], inputAssets[0].relativePath));
   return { ...workflow, source, shot };
@@ -218,6 +219,38 @@ for (const stop of [true, false]) {
     assert.equal(job.nodeFailures?.find(f => f.nodeId === source)?.reason, 'skipped');
   });
 }
+
+test('a missing image does not hide extra first frames from a HappyWan frame pair', async t => {
+  const { calls, image, source, shot, store, ids, run } = await missingImageWorkflow(t, 'first-last-frame');
+  await store.updateNode(...ids, shot, { data: { providerId: 'opendesign-account', model: 'opendesign:happywan' } });
+  const last = await image('Last', 1);
+  await store.connectNodes(...ids, { source: last, target: shot, targetHandle: 'last_frame' });
+  await image('Independent', 1);
+  const { job, canvas } = await run(false);
+  assert.deepEqual(calls, ['Independent']);
+  assert.equal(canvas.nodes.find(n => n.id === shot)!.data.errorMessage,
+    'HappyWan ' + validationMessage('video_frame_reference_conflict', 'zh-CN'));
+  for (const id of [source, last]) assert.equal(job.nodeFailures?.find(f => f.nodeId === id)?.reason, 'skipped');
+});
+
+test('a missing image does not hide a single-reference limit', async t => {
+  const { calls, image, source, shot, store, ids, run } = await missingImageWorkflow(t, 'reference-to-video');
+  await store.updateNode(...ids, shot, { data: { providerId: 'fal', model: 'fal:clip' } });
+  await image('Independent', 1);
+  const { job, canvas } = await run(false);
+  assert.deepEqual(calls, ['Independent']);
+  assert.equal(canvas.nodes.find(n => n.id === shot)!.data.errorMessage,
+    validationMessage('video_ref_single_image', 'zh-CN'));
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === source)?.reason, 'skipped');
+});
+
+test('a reference batch inside the limit still checks missing media before dispatch', async t => {
+  const { calls, shot, run } = await missingImageWorkflow(t, 'reference-to-video');
+  const { job } = await run(false);
+  assert.deepEqual(calls, ['Batch', 'Batch']);
+  assert.equal(job.nodeFailures?.find(f => f.nodeId === shot)?.reason, 'input');
+  assert.match(job.error ?? '', /1\.png/);
+});
 
 test('a provider accepting extra frames still checks for missing media before video generation', async t => {
   const { adapter, calls, shot, run } = await missingImageWorkflow(t);
