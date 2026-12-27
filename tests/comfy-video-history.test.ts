@@ -297,7 +297,14 @@ for (const engine of ['comfyui', 'freevideo']) {
           'Failed to download video from https://example.invalid/clip.mp4 (HTTP 404)',
           'Failed to fetch https://example.invalid/clip.mp4', 'Cannot open file "clip.mp4"',
           'Failed to download video from URL: https://example.invalid/movie', 'File clip.mp4 not found',
-          '"File does not exist."',
+          '"File does not exist."', 'File does not exist."', 'File D:\\clips\\take 3.webm not found',
+          '404 Client Error: Not Found for url: https://example.invalid/clip.mp4',
+          '503 Server Error: Service Unavailable for url: https://example.invalid/movie',
+          '404 Not Found for url: https://example.invalid/clip.mp4', 'HTTP Error 410: Gone',
+          '409 Client Error for url: https://example.invalid/clip.mp4', 'Failed to download video (status:404)',
+          'Failed to download video (HTTP 404: Not Found)', 'Failed to download video (Error 404)',
+          'Failed to download video from https://example.invalid/a (HTTP 404: Not Found)',
+          'Could not retrieve file [HTTP 503: Service Unavailable]', 'Connection refused', 'Request cancelled',
         ]) {
           for (const [text, header] of [
             [message, 'text/plain'], [JSON.stringify({ message }), 'application/json'],
@@ -319,8 +326,12 @@ for (const engine of ['comfyui', 'freevideo']) {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     for (const [format, failure, document] of [
       ['text/plain', 'File does not exist', 'File "clip.mp4" does not exist on a sign'],
+      ['text/vtt', 'File does not exist', 'WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n'],
+      ['text/markdown', 'Request canceled', '# Scene 1'],
+      ['text/csv', 'Connection refused', 'frame,time\n1,0'],
+      ['text/html', 'File does not exist', undefined],
       ['application/json', '{"detail":"Failed to download video (HTTP 404)"}', '{"prompt":"File does not exist"}'],
-    ]) {
+    ] as const) {
       for (const slot of [0, 1]) {
         const original = files[slot];
         for (const header of [undefined, 'application/octet-stream', format]) {
@@ -328,6 +339,7 @@ for (const engine of ['comfyui', 'freevideo']) {
           files[slot] = { filename: 'render', format, header, status: 206, complete: true, clip: Buffer.from(failure) };
           await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
           assert.deepEqual(await read(), previous);
+          if (document === undefined) continue;
           files[slot].clip = Buffer.from(document);
           await save();
           assert.deepEqual(await read(), [clips[1 - slot], clips[2], previous[2]]);
@@ -346,6 +358,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['resolution', '4K UHD'], ['video_resolution', 'UHD 8K'], ['resolution', 'auto'],
       ['resolution', '1080p HD'], ['size', 'Full HD 1080p'], ['frame_size', '2160p UHD (3840x2160)'],
       ['aspect_ratio', 'Portrait (9:16)'], ['aspect-ratio', 'Landscape (16:9)'], ['aspect_ratio', 'Square (1:1)'],
+      ['aspect_ratio', 'Landscape'], ['aspect-ratio', 'Square'], ['aspect ratio', 'Portrait'],
+      ['aspect_ratio', 'VERTICAL'], ['aspect_ratio', 'Horizontal'], ['aspect_ratio', 'widescreen'],
+      ['prompt', '404 Client Error on a neon sign'], ['prompt', 'Request canceled in a speech bubble'],
+      ['prompt', 'Failed to download video (HTTP 404: Not Found) appears on the monitor'],
       ['model', 'Wan2.1 T2V 14B'], ['model_name', 'Stable Video Diffusion XT'], ['checkpoint', 'Wan 2.2 I2V A14B (FP8)'],
       ['prompt', 'Failed to download video (HTTP 404) on a poster'], ['prompt', 'File "clip.mp4" does not exist in this story'],
       ['size', '1920x1080 (16:9)'], ['frame_size', '1080p (Full HD)'], ['resolution', '2K (2048x1080)'],
@@ -371,6 +387,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['render', 'flux-dev'], ['render', '4K UHD'], ['model', 'flux-dev', 'video/mp4'],
       ['model', 'Failed to download video (HTTP 404)'], ['model', 'Model not found'], ['model', 'Bad Gateway'],
       ['model', 'Model does not exist'], ['prompt', 'Failed to download video from https://example.invalid/movie'],
+      ['model', 'Connection refused'], ['model_name', 'Request canceled'], ['model', 'Connection reset by peer'],
+      ['model', 'Request timed out'], ['model', 'connection_refused'], ['model', 'request-cancelled'],
+      ['aspect_ratio', 'Portrait (invalid)'], ['aspect_ratio', 'Landscape (16:0)'], ['aspect_ratio', 'Square (0:1)'],
+      ['render', 'Landscape'], ['aspect_ratio', 'Square', 'video/mp4'], ['aspect_ratio', 'Landscape', 'video/webm'],
       ['render', 'Wan2.1 T2V 14B'], ['render', 'Portrait (9:16)'], ['resolution', '1080p Error'],
       ['model', 'Wan2.1 T2V 14B', 'video/mp4'], ['aspect_ratio', 'Portrait (9:16)', 'video/mp4'],
       ['resolution', '1920x1080 (16:9)', 'video/webm'], ['aspect_ratio', '9:16 (Portrait)', 'video/mp4'],

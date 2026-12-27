@@ -312,9 +312,13 @@ function isMetadata(value: unknown) {
 // filename, Windows drive, URL or HTTP status can contain one. Keep the
 // rest of the line so a prompt describing an error still counts as prose.
 function isDownloadFailure(line: string) {
-  const label = line.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '')
+  const label = line.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+["']?$/, '')
     .replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/, '')
-    .replace(/ (?:\(|\[)(?:http(?:\/[\d.]+)? )?(?:status(?: code)?[:=]? )?[45]\d\d(?: [\w -]+)?[)\]]$/, '')
+    // A status suffix can include a reason or URL. Only remove a trailing
+    // group, so "Failed to download video (HTTP 404) on a sign" stays prose.
+    .replace(/ (?:\(|\[)(?:http(?:\/[\d.]+)? )?(?:(?:error|status(?: code)?)(?:[:=] ?| ))?[45]\d\d\b[^()[\]]*[)\]]$/, '')
+    // Unquoted local paths may contain spaces. Keep the failure verb after the path.
+    .replace(/^([^:"'\\/]* )(?:[a-z]:)?[\\/][^"']+?\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/, '$1<path>')
     .replace(/"[^"]+"|'[^']+'|(?:https?:\/\/|[a-z]:[\\/]|\/)\S+/g, '<path>')
     .replace(/\b(?:from |at )?url:?\s+<path>/g, '<path>')
     .replace(/(?:^| )\S+\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/g, ' <path>')
@@ -348,6 +352,8 @@ function isFailureHeading(text: string, statusField = false) {
   const message = heading.replace(/^error\s+/, '');
   const reason = message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
   if (httpErrors.has(reason)) return true;
+  const transfer = /^(?:connection|request|download|transfer|network|socket) (?:was )?(.+)$/.exec(reason);
+  if (transfer && /^(?:refused|reset(?: by peer)?|closed|aborted|cancell?ed|timed out|timeout|interrupted)$/.test(transfer[1])) return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
@@ -357,8 +363,10 @@ function isFailureHeading(text: string, statusField = false) {
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
     // Keep prompt text such as "Error 404 on a neon sign" intact.
-    const label = reason.split(/\(|\s[-\u2013\u2014]\s/, 1)[0].trim();
-    if (!reason || httpErrors.has(label)) return true;
+    const label = reason.split(/\(|\s[-\u2013\u2014]\s|\s+for url\b/, 1)[0].trim();
+    // Requests uses "404 Client Error: ... for url: ..." even for a
+    // reason phrase absent from the standard HTTP status table.
+    if (!reason || httpErrors.has(label) || /^(?:client|server|http) error$/.test(label)) return true;
     if (/^- (?:missing|not found|file missing|access denied|failed|error)\b/.test(reason)) return true;
   }
   if (/^error(?:$|[.!]|\s+-\s|\s+code(?:\s+\d+)?$)/.test(heading)) return true;
@@ -448,7 +456,10 @@ function isDisplaySetting(name: string, text: string) {
   const match = /^([^()\r\n]+)(?:\(([^()\r\n]+)\))?$/.exec(text);
   if (!match) return false;
   const value = match[1].trim(), detail = match[2]?.trim();
-  const ratio = /^\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?$/;
+  const ratio = (part: string) => {
+    const match = /^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/.exec(part);
+    return !!match && match.slice(1).every(value => Number.isFinite(Number(value)) && Number(value) > 0);
+  };
   if (/^(?:(?:image|video|frame)[ _-]?)?(?:resolution|size)$/.test(name)) {
     const resolution = (part: string) => {
       if (/^(?:auto|\d+\s*[xX\u00d7]\s*\d+)$/i.test(part)) return true;
@@ -458,12 +469,12 @@ function isDisplaySetting(name: string, text: string) {
       if (labels.length === 1) return size.test(labels[0]) || quality.test(labels[0]);
       return labels.length === 2 && labels.some(label => size.test(label)) && labels.some(label => quality.test(label));
     };
-    return resolution(value) && (detail === undefined || resolution(detail) || ratio.test(detail));
+    return resolution(value) && (detail === undefined || resolution(detail) || ratio(detail));
   }
   if (/^aspect[ _-]?ratio$/.test(name)) {
     const orientation = /^(?:portrait|landscape|vertical|horizontal|square|widescreen)$/i;
-    if (orientation.test(value)) return detail !== undefined && ratio.test(detail);
-    return (ratio.test(value) || /^auto$/i.test(value)) && (detail === undefined || orientation.test(detail));
+    if (orientation.test(value)) return detail === undefined || ratio(detail);
+    return (ratio(value) || /^auto$/i.test(value)) && (detail === undefined || orientation.test(detail));
   }
   if (/^(?:video[ _-]?)?codec$/.test(name)) {
     return isSettingId(value) && (detail === undefined || isSettingId(detail));
@@ -480,8 +491,9 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
   const format = generic && typeof item.format === 'string' ? item.format.split(';')[0].trim().toLowerCase() : type;
   const structured = structuredFormat(format);
   const json = format === 'application/json' || format === 'text/json' || (generic && /\.json$/i.test(item.filename));
-  if (!generic && !structured && !json && !type.startsWith('text/') && type !== 'application/x-subrip') return false;
-  if (type === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
+  const textFormat = format.startsWith('text/') || format === 'application/x-subrip';
+  if (!generic && !structured && !json && !textFormat) return false;
+  if (format === 'text/html' || declaresVideo(item) || /\.ogg$/i.test(item.filename) || buffer.includes(0)) return false;
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer).trim();
     // A blank prompt needs both a setting name and a text label. An empty
@@ -553,9 +565,9 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       }
     }
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
-    if ((generic && !plain) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
-    if (type === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
-    if (type === 'application/x-subrip' || type === 'text/srt' || type === 'text/x-srt') {
+    if ((generic && !textFormat) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
+    if (format === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
+    if (format === 'application/x-subrip' || format === 'text/srt' || format === 'text/x-srt') {
       return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);
     }
     return isDocumentText(text);
@@ -587,7 +599,7 @@ function couldBeOutput(item: ComfyHistoryOutputItem, image: boolean) {
     if (mime && structuredFormat(mime)) return true;
     // Extensionless text and JSON can be an error in a clip's slot. Validate
     // the complete body before accepting the history label as a document.
-    if (!ext && (mime === 'text/plain' || mime === 'application/json' || mime === 'text/json')) return true;
+    if (!ext && (mime?.startsWith('text/') || mime === 'application/json' || mime === 'application/x-subrip')) return true;
   }
   const kind = classifyDroppedFile(filename, mime)?.assetKind;
   if (kind) return kind === (image ? 'image' : 'video');
