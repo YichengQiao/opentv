@@ -4,7 +4,7 @@ import { checkLocalImageEndpoint, LocalImageError, localImageFetch } from './loc
 import { readLocalImageOutputs } from './local-image-output.ts';
 import { withComfyPromptCancellation } from './comfy-cancel.ts';
 import { localFailure, localFileFailure, localResponseError } from './local-diagnostics.ts';
-import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
+import { buildComfyImageWorkflow, preferFrameMovie, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
@@ -803,10 +803,10 @@ export async function generateLocalVideo(
     firstFrameName, lastFrameName, refImageNames,
   });
 
-  return runComfyPromptAndDownload({
-    baseUrl, apiKey: opts.apiKey, workflow, preferImages: false,
-    signal: opts.signal, onProgress: opts.onProgress,
+  const result = await runComfyPromptAndDownload({
+    baseUrl, apiKey: opts.apiKey, workflow, signal: opts.signal, onProgress: opts.onProgress,
   });
+  return custom && !referenceMode && (opts.image || opts.lastImage) ? preferFrameMovie(result) : result;
 }
 
 export async function prepareLocalImageWorkflow(

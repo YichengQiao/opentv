@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { win32 } from 'node:path';
 import { NodeValidationError, validationMessage } from '../../shared/node-validation.ts';
-import type { LocalVideoGenerationOptions } from './local-video.ts';
+import type { LocalGenerationResult, LocalVideoGenerationOptions } from './local-video.ts';
 
 export type VideoFrameInputs = Pick<LocalVideoGenerationOptions, 'image' | 'lastImage' | 'referenceImages'>;
 type ComfyNode = { class_type: string; inputs: Record<string, unknown> };
@@ -129,10 +129,20 @@ function isTemporaryOutput(graph: Graph, value: unknown) {
   return (isRecord(value) ? value.__value__ : value) === false;
 }
 
+// Custom exporters can be the only saved movie alongside built-in previews.
+// Avoid treating an intermediate video generator or a still saver as an output.
+function isCustomMovieOutput(name: string, format: unknown) {
+  if (/preview/i.test(name)) return false;
+  if (typeof format === 'string' && /^(?:image|audio)\//i.test(format)) return false;
+  if (!/save|export|writer|output|sink|mux/i.test(name)) return false;
+  return /video|movie|mp4|webm|mkv/i.test(name) || !/image|audio|gif|webp|png|mask|text/i.test(name);
+}
+
 // A loader used only by a preview cannot supply a frame to the saved movie.
 // Start from the media link, ignoring the output's filename and other settings.
 function videoDependencies(graph: Graph, literal: ReturnType<typeof frameLiterals>) {
   const movies = new Set<ComfyNode>();
+  const customMovies = new Set<ComfyNode>();
   const gifs = new Set<ComfyNode>();
   const temporaryMovies = new Set<ComfyNode>();
   const temporaryGifs = new Set<ComfyNode>();
@@ -155,16 +165,34 @@ function videoDependencies(graph: Graph, literal: ReturnType<typeof frameLiteral
       else follow(temporary ? temporaryMovies : movies, inputs.images);
     } else if (class_type === 'SaveAnimatedGIF') follow(gifs, inputs.images);
     else if (class_type === 'SaveAnimatedWEBP' || class_type === 'SaveAnimatedPNG') follow(images, inputs.images);
+    else if (isCustomMovieOutput(class_type, literal(inputs.format)) && !isTemporaryOutput(graph, inputs.save_output)) {
+      // Trace media, never a filename or an unrelated control link.
+      for (const [key, value] of Object.entries(inputs)) {
+        if (/^(?:(?:input|source)[ _-]?)?(?:videos?|movies?|clips?|frames?|images?|batch|pixels)$/i.test(key)) {
+          follow(customMovies, value);
+        }
+      }
+    }
   }
   // The video collector accepts saved GIFs but skips WebP and PNG, falling
   // back to temporary clips. Keep image-only graphs usable as a last resort.
-  const connected = [movies, gifs, temporaryMovies, temporaryGifs].find(nodes => nodes.size) ?? images;
+  const connected = [movies, customMovies, gifs, temporaryMovies, temporaryGifs].find(nodes => nodes.size) ?? images;
   // Set iteration visits newly discovered nodes once, including in cyclic graphs.
   for (const node of connected) {
     for (const value of Object.values(node.inputs)) follow(connected, value);
   }
   // Custom output nodes may not expose a recognizable media link.
   return connected.size ? connected : Object.values(graph);
+}
+
+// Match the movie-first frame check when history starts with a GIF.
+// Keep every other file in history order, including any additional movies.
+export function preferFrameMovie(result: LocalGenerationResult) {
+  const { outputs } = result;
+  if (outputs[0]?.mimeType !== 'image/gif') return result;
+  const index = outputs.findIndex(output => output.mimeType.startsWith('video/'));
+  if (index < 1) return result;
+  return { ...result, outputs: [outputs[index], ...outputs.slice(0, index), ...outputs.slice(index + 1)] };
 }
 
 function checkFrameInputs(graph: Graph, { image, lastImage, referenceImages = [] }: VideoFrameInputs) {

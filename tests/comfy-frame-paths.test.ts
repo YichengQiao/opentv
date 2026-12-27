@@ -126,7 +126,7 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.equal(fetch.mock.callCount(), 0);
   });
 
-  test(engine + ' saves both frames of a saved WebM or temporary MP4 alongside an animated preview', async t => {
+  test(engine + ' keeps both selected frames in the primary movie alongside a first-frame preview', async t => {
     const env = isolateLocalWorkflows(t);
     const dir = await mkdtemp(join(tmpdir(), 'frame-webm-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
@@ -155,9 +155,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format: 'video/h264-mp4', save_output },
     });
     const uploads = new Map<string, Buffer>();
-    let movie: Buffer, expected: typeof webm | ReturnType<typeof mp4>, preview: string;
-    const temporary = () => expected.class_type === 'VHS_VideoCombine';
-    const filename = () => temporary() ? 'shot.mp4' : 'shot.webm';
+    const custom = { class_type: 'CustomMP4Saver', inputs: { images: ['pair', 0] } };
+    const gif = execFileSync(ffmpeg, ['-v', 'error', '-i', image, '-f', 'gif', 'pipe:1']);
+    let movie: Buffer, expected: typeof webm | ReturnType<typeof mp4> | typeof custom, preview: string;
+    const filename = () => expected === webm ? 'shot.webm' : 'shot.mp4';
     t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
       switch (new URL(url).pathname) {
         case '/upload/image': {
@@ -174,42 +175,53 @@ for (const engine of ['comfyui', 'freevideo']) {
           assert.deepEqual(graph.preview.inputs.images, ['start', 0]);
           const pair = graph[graph.movie.inputs.images[0]].inputs;
           const frames = [pair.image1, pair.image2].map(([id]) => uploads.get(graph[id].inputs.image)!);
-          const format = temporary() ? ['-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4']
+          const format = expected !== webm ? ['-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4']
             : ['-c:v', 'libvpx-vp9', '-f', 'webm'];
           movie = execFileSync(ffmpeg, ['-v', 'error', '-f', 'image2pipe', '-framerate', '2', '-c:v', 'png',
             '-i', 'pipe:0', '-pix_fmt', 'yuv420p', ...format, 'pipe:1'], { input: Buffer.concat(frames) });
           return Response.json({ prompt_id: 'job' });
         }
         case '/history/job': return Response.json({ job: { outputs: {
-          preview: { images: [{ filename: 'first.' + preview, type: 'output' }] },
-          movie: temporary() ? { gifs: [{ filename: filename(), type: 'temp' }] } : { images: [{ filename: filename() }] },
+          preview: { images: [{ filename: 'first.' + preview, type: preview === 'mp4' ? 'temp' : 'output' }] },
+          movie: 'save_output' in expected.inputs
+            ? { gifs: [{ filename: filename(), type: expected.inputs.save_output === true ? 'output' : 'temp' }] }
+            : { images: [{ filename: filename() }] },
         } } });
         case '/view': {
           if (new URL(url).searchParams.get('filename') === 'first.' + preview) {
-            const bytes = preview === 'png' ? await readFile(image)
+            assert.notEqual(preview, 'mp4', 'do not fetch a temporary preview after saving the movie');
+            const bytes = preview === 'gif' ? gif : preview === 'png' ? await readFile(image)
               : Buffer.from('UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=', 'base64');
             return new Response(new Uint8Array(bytes), { headers: { 'Content-Type': 'image/' + preview } });
           }
-          return new Response(new Uint8Array(movie), { headers: { 'Content-Type': temporary() ? 'video/mp4' : 'video/webm' } });
+          return new Response(new Uint8Array(movie), { headers: { 'Content-Type': expected === webm ? 'video/webm' : 'video/mp4' } });
         }
         default: throw new Error('Unexpected route');
       }
     });
     for (const [output, extension] of [
+      [custom, 'webp'], [custom, 'png'], [custom, 'mp4'], [custom, 'gif'], [mp4(true), 'gif'],
       [webm, 'webp'], [mp4(false), 'webp'], [mp4(false), 'png'], [mp4(['flag', 0]), 'png'], [mp4({ __value__: false }), 'webp'],
     ] as const) {
       expected = output;
       preview = extension;
       const saveToPath = join(dir, extension + '-' + filename());
       env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
-        ...sources, movie: output, preview: { class_type: 'SaveAnimated' + extension.toUpperCase(), inputs: { images: ['start', 0] } },
+        ...sources, movie: output,
+        preview: extension === 'mp4'
+          ? { class_type: 'VHS_VideoCombine', inputs: { images: ['start', 0], format: 'video/h264-mp4', save_output: false } }
+          : { class_type: 'SaveAnimated' + extension.toUpperCase(), inputs: { images: ['start', 0] } },
       });
       uploads.clear();
       await writeFile(saveToPath, 'previous take');
       await check();
-      await service.generateVideo({ providerId, requiredProviderId: providerId, model, mode,
+      const result = await service.generateVideo({ providerId, requiredProviderId: providerId, model, mode,
         prompt: 'shot', image, lastImage, saveToPath });
       assert.equal(uploads.size, 2);
+      if (extension === 'gif') {
+        assert.deepEqual(result.outputs.map(item => item.mimeType), ['video/mp4', 'image/gif']);
+        assert.deepEqual(await readFile(result.outputs[1].savedPath!), gif);
+      }
       const frames: Buffer = execFileSync(ffmpeg, ['-v', 'error', '-i', saveToPath, '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1']);
       const size = 16 * 16 * 3;
       assert.equal(frames.length, 2 * size);
@@ -226,6 +238,9 @@ for (const engine of ['comfyui', 'freevideo']) {
     const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
     for (const save of [
       { class_type: 'SaveWEBM', inputs: { images: ['frames', 0] } },
+      { class_type: 'CustomMP4Saver', inputs: { images: ['frames', 0], filename_prefix: ['last', 0] } },
+      { class_type: 'CustomMovieOutput', inputs: { video: ['movie', 0] } },
+      { class_type: 'StudioWriter', inputs: { input_frames: ['frames', 0] } },
       { class_type: 'SaveVideo', inputs: { video: ['movie', 0] } },
       { class_type: 'VHS_VideoCombine', inputs: { images: ['frames', 0], save_output: true } },
     ]) {
@@ -245,7 +260,10 @@ for (const engine of ['comfyui', 'freevideo']) {
           frames: { class_type: 'ImageBatch', inputs: { image1: ['first', 0], image2: ['stale', 0] } },
           movie: { class_type: 'CreateVideo', inputs: { images: ['frames', 0] } },
         };
-        const graph = JSON.stringify({ ...sources, save, preview });
+        const graph = JSON.stringify({ ...sources, save, preview,
+          still: { class_type: 'SaveImage', inputs: { images: ['selected', 0] } },
+          thumbnail: { class_type: 'CustomSaver', inputs: { images: ['selected', 0], format: 'image/webp' } },
+        });
         // The same preview is usable when it is the only output.
         await prepareComfyVideoWorkflow(JSON.stringify({ ...sources, preview }), 0, undefined, { image, lastImage });
         await assert.rejects(prepareComfyVideoWorkflow(graph, 0, undefined, { image, lastImage }), /LAST_FRAME/);
@@ -274,4 +292,16 @@ test('saved GIFs precede temporary movies and only known false switches mark a p
   for (const setting of [true, { __value__: true }, ['enabled', 0], ['flag', 1], ['unknown', 0], ['cycle', 0]]) {
     await check(setting);
   }
+});
+
+test('a custom exporter cannot supply a missing frame to a built-in saved movie', async () => {
+  const spec = JSON.stringify({
+    first: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+    last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+    save: { class_type: 'SaveWEBM', inputs: { images: ['first', 0] } },
+    extra: { class_type: 'CustomMP4Saver', inputs: { frames: ['last', 0] } },
+  });
+  await assert.rejects(prepareComfyVideoWorkflow(spec, 0, undefined, {
+    image: makeValidPng(), lastImage: makeValidPng(0, 0, 255),
+  }), /LAST_FRAME/);
 });
