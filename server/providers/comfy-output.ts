@@ -3,7 +3,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
-import { isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
+import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
@@ -322,7 +322,7 @@ function isMetadata(value: unknown, depth = 0): boolean {
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
-    if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), true))) return false;
+    if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), 'status'))) return false;
     // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
     return [entry?.message, entry?.detail, entry?.cause, entry?.response].every(field => {
       if (typeof field === 'string') return !isFailureHeading(field.trim());
@@ -333,7 +333,7 @@ function isMetadata(value: unknown, depth = 0): boolean {
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
-function isFailureHeading(text: string, statusField = false) {
+function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 'output') {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
@@ -344,8 +344,12 @@ function isFailureHeading(text: string, statusField = false) {
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
   if (/^(?:\[errno \d+\]\s+|E[A-Z]+:\s*)(?:no such file or directory|permission denied|not a directory|is a directory)\b/i.test(text)) return true;
-  if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
-  if (statusField && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
+  // Only a named prompt may describe a sign starting with an HTTP status.
+  // Keep bare codes and protocol status lines strict, and check the full reason below.
+  const promptStatus = field === 'prompt' && /^http\s+[45]\d\d\s+\S/i.test(text);
+  if (promptStatus) text = text.replace(/^http\s+/i, '');
+  else if (/^http(?:\/[\d.]+)?\s+[45]\d\d\b/i.test(text)) return true;
+  if (field === 'status' && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
   const heading = text.split(':', 1)[0].trim().toLowerCase();
@@ -359,6 +363,7 @@ function isFailureHeading(text: string, statusField = false) {
   if (reason === 'missing url' || reason === 'file or directory not found') return true;
   if (/^(?:page not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
+  if (/^not found on (?:this|the) server(?:[.!]|$)/.test(reason)) return true;
   if (message !== reason) {
     // A numbered status can carry a detail like "403 Forbidden (expired)".
     // Keep prompt text such as "Error 404 on a neon sign" intact.
@@ -366,7 +371,7 @@ function isFailureHeading(text: string, statusField = false) {
     // Requests uses "404 Client Error: ... for url: ..." even for a
     // reason phrase absent from the standard HTTP status table.
     if (!reason || httpErrors.has(label) || /^(?:client|server|http) error$/.test(label)) return true;
-    if (separated) {
+    if (separated || promptStatus) {
       // Match the complete diagnostic. "404 - Not Found on a sign" can be a prompt.
       return /^(?:missing(?: file| output)?|file missing|access denied|failed|error)$/.test(label) ||
         isTransferFailure(reason);
@@ -382,13 +387,12 @@ function isFailureHeading(text: string, statusField = false) {
   }
   // A caption can begin with a reason phrase. Only a complete heading or
   // a diagnostic separator distinguishes it from "Not Found on a billboard".
-  if (/^not found on (?:this|the) server(?:[.!]|$)/.test(reason)) return true;
   if (/^(?:not found|access denied)(?:$|\s*\(|\s+[-\u2013\u2014]\s+|[.!?]\s|\s+for url\b)/.test(reason)) return true;
   return /^(?:(?:render|generation|request) failed|(?:server|internal|http) error)\b/.test(reason);
 }
 
-function isDocumentText(text: string) {
-  return !!text && !/^(?:<!doctype|<html\b|<error\b)/i.test(text) && !isFailureHeading(text);
+function isDocumentText(text: string, prompt = false) {
+  return !!text && !/^(?:<!doctype|<html\b|<error\b)/i.test(text) && !isFailureHeading(text, prompt ? 'prompt' : 'output');
 }
 
 // Without a MIME type, require complete cues before skipping an extensionless download.
@@ -428,7 +432,7 @@ function isXmlMetadata(text: string) {
     if (/^(?:message|detail)$/i.test(field) && isFailureHeading(value)) return false;
     // A provider can return just a status code with HTTP 200. Keep numbers
     // from payload fields such as width and seed out of the status check.
-    if (/^(?:status|status_?code|code)$/i.test(field) && isFailureHeading(value, true)) return false;
+    if (/^(?:status|status_?code|code)$/i.test(field) && isFailureHeading(value, 'status')) return false;
     if (/^(?:success|ok)$/i.test(field) && /^false$/i.test(value)) return false;
     tag.lastIndex = next;
     const match = tag.exec(xml);
@@ -455,7 +459,7 @@ function isSettingId(text: string) {
   if (!/^\w[\w.+-]*(?:\/\w[\w.+-]*)?$/.test(text) || !/[a-z]/i.test(text)) return false;
   if (isTransferCode(text)) return false;
   const label = text.replace(/[_-]+/g, ' ');
-  return !/^(?:missing|unavailable|invalid|denied|offline)$/i.test(label) && !isFailureHeading(label, true);
+  return !/^(?:missing|unavailable|invalid|denied|offline)$/i.test(label) && !isFailureHeading(label, 'status');
 }
 
 // FFmpeg -pix_fmts lists concrete formats, including hardware surfaces.
@@ -540,6 +544,8 @@ function isDisplaySetting(name: string, text: string) {
   return false;
 }
 
+const promptFile = /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.(?:txt|json))?$/i;
+
 // A document returned for a known video is still a failed clip. For untyped
 // outputs, check the declared format only after the entire transfer arrives.
 function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHistoryOutputItem) {
@@ -557,7 +563,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     // A blank prompt needs both a setting name and a text label. An empty
     // unlabelled download could instead be a missing clip.
     const plain = format === 'text/plain';
-    const prompt = /^(?:(?:negative|positive)[ _-]?)?prompt(?:\.txt)?$/i.test(item.filename);
+    const prompt = promptFile.test(item.filename);
     if (!text) return plain && prompt;
     // A structured history format survives a generic download header. Parse
     // it before trying filename guesses or treating a prompt as arbitrary text.
@@ -575,7 +581,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       if (numeric !== undefined) return numeric;
     }
     if (generic && !json) {
-      if (isStreamField(name, text)) return !isFailureHeading(text, true);
+      if (isStreamField(name, text)) return !isFailureHeading(text, 'status');
       if (isDisplaySetting(name, text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
       if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
@@ -591,7 +597,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         const displayName = /^[\p{L}\p{N}][\p{L}\p{N}_.+-]*(?: +[\p{L}\p{N}_.+-]+)+(?: +\([\w.+-]+\))?$/u;
         const diagnostic = /\b(?:failed|failure|error|missing|unavailable|invalid|denied|not found|timeout|does not exist)\b/i;
         if ((displayName.test(base) || (base !== text && isSettingId(base))) && /\p{L}/u.test(base) &&
-            !diagnostic.test(base) && !isFailureHeading(base, true)) return true;
+            !diagnostic.test(base) && !isFailureHeading(base, 'status')) return true;
         // Checkpoint pickers may append a short hash to the displayed path.
         const model = text.replace(/ +\[[a-f0-9]{6,64}\]$/i, '');
         if (/^(?:[a-z]:[\\/])?[\p{L}\p{N}_. ()[\]+\\/=-]+\.(?:safetensors|ckpt|pt|pth|gguf|bin|onnx)$/iu.test(model)) {
@@ -612,12 +618,16 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
         return text.startsWith('"') || Number.isFinite(JSON.parse(text));
       }
     }
+    const validJson = (value: unknown) => {
+      if (prompt && typeof value === 'string') return !value.trim() || isDocumentText(value.trim(), true);
+      return isJsonStreamNumber(name, value) ?? isMetadata(value);
+    };
     if (generic && !json && /^(?:WEBVTT\b|\d+[\r\n]|\d{2,}:)/.test(text) && text.includes('-->')) return isSubtitleDocument(text);
     if (!json && ((prompt && (generic || plain)) || (plain && text.startsWith('[')))) {
       // Quoted dialogue and weighted prompts can start like JSON. Keep actual
       // JSON on the metadata path and never fall back for broken error objects.
       try {
-        return isMetadata(JSON.parse(text));
+        return validJson(JSON.parse(text));
       } catch (error) {
         if (!(error instanceof SyntaxError)) return false;
         if (/^(?:\{\s*"|\[\s*\{)/.test(text)) {
@@ -626,15 +636,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
           const syntax = text.replace(/"(?:[^"\\\r\n]|\\.)*"/g, '""');
           if (/\{\s*""\s*:/.test(syntax) || !/^(?:\[\s*)?\{[^|\r\n]*\|[^\r\n]*\}/.test(syntax)) return false;
         }
-        return isDocumentText(text);
+        return isDocumentText(text, prompt);
       }
     }
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
     if ((generic && !textFormat) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) {
-      const value = JSON.parse(text);
-      // Parse first so padded integers or trailing input cannot pass as JSON.
-      if (typeof value === 'number') return isStreamNumber(name, value) ?? isMetadata(value);
-      return isMetadata(value);
+      return validJson(JSON.parse(text));
     }
     if (format === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
     if (format === 'application/x-subrip' || format === 'text/srt' || format === 'text/x-srt') {
@@ -729,6 +736,10 @@ export async function collectComfyOutputs(
       // Only classify complete bodies. A partial video can start with an audio page.
       if (!image && !failedClip) {
         if (!mimeType && isDocumentSidecar(buffer, header, item)) continue;
+        // A .json or .txt suffix cannot excuse a malformed setting or a failed prompt.
+        if (!mimeType && !checkSlot) {
+          checkSlot = promptFile.test(filename) || isStreamCount(filename.replace(/\.(?:json|txt)$/i, '').toLowerCase());
+        }
         if (isAudioOnlyOgg(buffer) || hasValidAiffHeader(buffer, buffer.length) || isArchiveSidecar(buffer, header, filename)) continue;
         const audioHint = /^audio\//i.test(header?.trim() ?? '') || /^audio\//i.test(item.format ?? '');
         // Containers labelled as video can also carry a standalone soundtrack.

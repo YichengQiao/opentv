@@ -54,6 +54,7 @@ export function isTransferFailure(line: string) {
   const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror|axioserror|cancelederror):\s*/i, '');
   if (/^(?:request |response )?stream (?:has been |was )?aborted$/i.test(message)) return true;
   if (/^(?:AxiosError|CanceledError):\s*cancell?ed$/i.test(line)) return true;
+  if (/^timeout of \d+ms exceeded$/i.test(message)) return true;
   if (/^request failed with status code [45]\d\d$/i.test(message)) return true;
   // Node can serialize just the DOMException message, with no name or code.
   // Match the complete line so a prompt can still quote it in a sentence.

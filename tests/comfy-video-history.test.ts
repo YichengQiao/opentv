@@ -370,6 +370,7 @@ for (const engine of ['comfyui', 'freevideo']) {
         for (const message of [
           '504 Gateway Time-out', 'TimeoutError: The read operation timed out',
           'stream has been aborted', 'AxiosError: stream has been aborted', 'CanceledError: canceled',
+          'AxiosError: timeout of 1000ms exceeded', 'timeout of 75ms exceeded',
           'AxiosError: Request failed with status code 404', 'Not Found - missing clip', 'Access denied: expired',
           'Not Found on this server.', 'Not Found (missing clip)', 'Access denied — expired',
           'The operation was canceled.', 'The system cannot find the file specified.',
@@ -440,6 +441,7 @@ for (const engine of ['comfyui', 'freevideo']) {
           { code: 'ERR_BAD_RESPONSE', message: 'stream has been aborted', status: 200 },
           { code: 'ERR_BAD_RESPONSE', message: 'maxContentLength size of 32 exceeded', status: 200 },
           'CanceledError: canceled', 'AxiosError: stream has been aborted',
+          'AxiosError: timeout of 250ms exceeded', 'timeout of 30000ms exceeded',
           { name: 'CanceledError' }, { cause: { code: 'ERR_CANCELED' } },
           { response: { status: 404, statusText: 'Not Found' } }, { cause: { response: { status: 502 } } },
           { detail: 404 }, { message: 500 }, { cause: 503 },
@@ -497,11 +499,15 @@ for (const engine of ['comfyui', 'freevideo']) {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     const counts = ['nb_frames', 'nb_read_frames', 'nb_read_packets'];
     const prompts = ['...', 'Not Found on a billboard', 'Access denied on a neon sign',
-      'CanceledError: canceled on a monitor', 'AxiosError: stream has been aborted on a sign'];
+      'CanceledError: canceled on a monitor', 'AxiosError: stream has been aborted on a sign',
+      'AxiosError: timeout of 1000ms exceeded on a placard', 'HTTP 404 on a billboard',
+      'HTTP 404 Not Found on a poster', 'HTTP 500 error on a monitor'];
     for (const [filename, value, header] of [
       ...prompts.flatMap(text => [['prompt', text, 'text/plain'], ['prompt', text, 'application/octet-stream'],
-        ['prompt', JSON.stringify(text), 'application/json']]),
-      ...counts.map(name => [name, '500', 'application/json']),
+        ['prompt', JSON.stringify(text), 'application/json'], ['negative_prompt', JSON.stringify(text), 'application/octet-stream'],
+        ['positive_prompt.json', JSON.stringify(text), 'application/json']]),
+      ...counts.flatMap(name => [[name, '500', 'application/json'], [name, '"500"', 'application/json'],
+        [name + '.json', '"500"', 'application/octet-stream']]),
       ['nb_frames', '5e2', 'application/json'], ['nb_read_frames', '500.0', 'application/json'],
       ['prompt', '{"code":"ERR_BAD_RESPONSE","seed":500}', 'application/json'],
     ]) {
@@ -515,10 +521,29 @@ for (const engine of ['comfyui', 'freevideo']) {
       assert.deepEqual(await read(), saved);
     }
     await reset();
-    for (const value of ['0500', '+500', '500.', '5e', '500.5', '-1', '1e999', '500 null']) {
-      files[1] = { filename: 'nb_frames', header: 'application/json', clip: Buffer.from(value) };
-      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, value);
-      assert.deepEqual(await read(), previous);
+    for (const value of ['0500', '+500', '500.', '5e', '500.5', '-1', '1e999', '500 null',
+      '"500', '"500" null', '"-1"', '"500.5"', '"1e999"', '"--500"']) {
+      for (const filename of ['nb_frames', 'nb_read_packets.json']) {
+        files[1] = { filename, header: 'application/json', clip: Buffer.from(value) };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, value);
+        assert.deepEqual(await read(), previous);
+      }
+    }
+  });
+
+  it(engine + ' still rejects complete HTTP diagnostics in named prompts', async t => {
+    const { files, save, previous, read, reset } = await videoBatch(t, engine);
+    await reset();
+    for (const text of ['HTTP 404', 'HTTP 404 Not Found', 'HTTP 500 error', 'HTTP 502: failed',
+      'HTTP 404 - File not found', 'HTTP 404 Not Found on this server.', 'HTTP/1.1 503 Service Unavailable',
+      'HTTP 500 Internal Server Error (expired)']) {
+      for (const [filename, value, header] of [['prompt', text, 'text/plain'], ['prompt.txt', text, 'text/plain'],
+        ['prompt', JSON.stringify(text), 'application/json'], ['prompt.json', JSON.stringify(text), 'application/json'],
+        ['prompt', JSON.stringify({ message: text }), 'application/json']]) {
+        files[1] = { filename, header, clip: Buffer.from(value) };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, value);
+        assert.deepEqual(await read(), previous);
+      }
     }
   });
 

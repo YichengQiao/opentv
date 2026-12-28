@@ -28,24 +28,38 @@ const channelLayouts = new Set(`
   7.1(wide-side) 5.1.2 octagonal cube 5.1.4 7.1.2 7.1.4 hexadecagonal downmix 22.2
 `.trim().split(/\s+/));
 
+export function isStreamCount(name: string) {
+  return name === 'nb_frames' || name === 'nb_read_frames' || name === 'nb_read_packets';
+}
+
+// FFprobe writes counts as decimal strings in JSON. Reject malformed counts
+// instead of letting them pass as ordinary metadata text.
+export function isJsonStreamNumber(name: string, value: unknown) {
+  if (typeof value !== 'number' && typeof value !== 'string') return;
+  const numeric = isStreamNumber(name, value);
+  return isStreamCount(name) ? numeric ?? value === 'N/A' : numeric;
+}
+
 // A frame count of 500 is not an HTTP status. Only interpret numeric exports
 // here so that N/A and formatted durations still reach their own validators.
 export function isStreamNumber(name: string, value: string | number): boolean | undefined {
   if (typeof value === 'string' && !/^[+-]?[\d.][\d.eE+-]*$/.test(value)) return;
   const finite = Number.isFinite(Number(value));
+  const count = () => typeof value === 'number' ? value >= 0 && Number.isInteger(value) : finite && /^\d+$/.test(value);
+  if (isStreamCount(name)) return count();
   // JSON numbers can use exponents. FFprobe's plain writer emits decimal text.
   switch (name) {
     case 'start_pts': return typeof value === 'number' ? Number.isInteger(value) : finite && /^-?\d+$/.test(value);
     case 'start_time': return finite && (typeof value === 'number' || /^-?\d+(?:\.\d+)?$/.test(value));
     case 'duration': return finite && (typeof value === 'number' ? value >= 0 : /^\d+(?:\.\d+)?$/.test(value));
     case 'duration_ts': case 'bit_rate': case 'max_bit_rate': case 'bits_per_raw_sample':
-    case 'nb_frames': case 'nb_read_frames': case 'nb_read_packets':
     case 'sample_rate': case 'channels': case 'bits_per_sample':
-      return typeof value === 'number' ? value >= 0 && Number.isInteger(value) : finite && /^\d+$/.test(value);
+      return count();
   }
 }
 
 export function isStreamField(name: string, value: string) {
+  if (isStreamCount(name)) return value === 'N/A';
   switch (name) {
     case 'sample_fmt': return /^(?:u8|s16|s32|s64|flt|dbl)p?$/.test(value);
     case 'channel_layout': return channelLayouts.has(value);
@@ -69,7 +83,6 @@ export function isStreamField(name: string, value: string) {
     // The default writer uses N/A when stream timing or counts are unavailable.
     case 'start_pts': case 'start_time': case 'duration_ts': case 'duration':
     case 'bit_rate': case 'max_bit_rate': case 'bits_per_raw_sample':
-    case 'nb_frames': case 'nb_read_frames': case 'nb_read_packets':
       return value === 'N/A';
     case 'time_base': return /^[1-9]\d*\/[1-9]\d*$/.test(value);
     default: return false;
