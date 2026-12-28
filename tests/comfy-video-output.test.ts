@@ -12,7 +12,7 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
 
-async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '', frames?: Buffer[]) {
+async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '', frames?: Buffer[], model = 'local/minimax-h3-fl2va') {
   const runtime = t.mock.property(process, 'env');
   runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: spec };
   const sequence: string[] = [];
@@ -39,8 +39,9 @@ async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = 
     assert.fail('Unexpected route ' + route);
   });
   const result = await generateLocalVideo({
-    notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'test', duration: 2, seed: 42,
-    image: frames?.[0], lastImage: frames?.[1], referenceImages: frames,
+    notes: 'engine=' + engine, model, prompt: 'test', duration: 2, seed: 42,
+    ...(model === 'local/minimax-h3-ref2va' ? { referenceImages: frames } :
+      { image: frames?.[0], lastImage: frames?.[1] }),
     beforeDispatch: async () => { sequence.push('dispatch'); },
   });
   assert.deepEqual(result.outputs[0].buffer, VALID_MP4_BUFFER);
@@ -80,6 +81,53 @@ test('keeps a legacy generator when no node advertises frame inputs', async t =>
 });
 
 for (const engine of ['comfyui', 'freevideo']) {
+  for (const listed of [false, true]) {
+    test(engine + ' submits the selected custom model with a ' + (listed ? 'matching' : 'built-in-only') + ' loader', async t => {
+      const options = ['minimax-h3-fl2va', 'minimax-h3-ref2va'];
+      if (listed) options.push('custom-video');
+      const graph = await submit(t, {
+        SaveVideo,
+        FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] } } },
+        MiniMaxH3Loader: { input: { required: { model_name: [options] } } },
+        MiniMaxH3Sampler: { output: ['VIDEO'] },
+      }, engine, '', undefined, 'custom-video');
+      assert.equal(graph[1].class_type, listed ? 'MiniMaxH3Loader' : 'FreeVideoGenerate');
+      assert.equal(graph[1].inputs[listed ? 'model_name' : 'model'], 'custom-video');
+    });
+  }
+
+  test(engine + ' keeps a custom model when a sampler declares frames but its loader has no checkpoint list', async t => {
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] } } },
+      MiniMaxH3Loader: { input: { required: { model_name: ['STRING'] } } },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { optional: { first_frame: ['IMAGE'] } } },
+    }, engine, '', [VALID_PNG_BUFFER], 'custom-video');
+    assert.equal(graph[2].inputs.model, 'custom-video');
+    assert.deepEqual(graph[2].inputs.first_frame, ['1', 0]);
+  });
+
+  for (const slots of [['first_frame'], ['first_frame', 'last_frame'], ['reference_image']]) {
+    test(engine + ' keeps declared ' + slots.join(' and ') + ' ahead of a sampler with no image slots', async t => {
+      const variant = slots[0] === 'reference_image' ? 'ref2va' : 'fl2va';
+      const model = 'local/minimax-h3-' + variant;
+      const optional = Object.fromEntries(slots.map(name => [name, ['IMAGE']]));
+      const graph = await submit(t, {
+        LoadImage: {}, SaveVideo,
+        FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] }, optional } },
+        MiniMaxH3Loader: { input: { required: { model_name: [['minimax-h3-' + variant]] } } },
+        MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { model: ['MODEL'] } } },
+      }, engine, '', slots.map(() => Buffer.from(VALID_PNG_BUFFER)), model);
+      const generator = graph[slots.length + 1];
+      assert.equal(generator.class_type, 'FreeVideoGenerate');
+      assert.equal(generator.inputs.model, model);
+      for (const [index, name] of slots.entries()) {
+        assert.deepEqual(generator.inputs[name], [String(index + 1), 0]);
+        assert.equal(graph[index + 1].inputs.image, (index + 3) + '.png');
+      }
+    });
+  }
+
   test(engine + ' keeps both frames when a matching sampler only takes the first', async t => {
     const first = { first_frame: ['IMAGE'] };
     const info = {

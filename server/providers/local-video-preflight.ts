@@ -195,7 +195,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   // Keep the existing preference, but check the other graphs before reporting a missing node.
   // Only plan against this catalog. Never retry a submitted job.
   let firstError: LocalVideoError | undefined;
-  let best: ReturnType<typeof planGenerator> | undefined;
+  let best: GeneratorPlan | undefined;
   const nodes = complete ? catalog as ComfyObjectInfo : undefined;
   for (const freeVideoNode of generators) {
     try {
@@ -204,11 +204,9 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       // Never switch to an unlisted dropdown value or guess a missing checkpoint.
       if (!candidate.listed && candidate.choices && (best || firstError)) continue;
       if (!candidate.listed && firstError?.code === 'local_video_engine_not_ready') continue;
-      // Prefer a confirmed checkpoint, then explicit image slots. On a tie, a text field
-      // can take the requested alias while a dropdown that omits it fails prompt validation.
-      if (!best || (candidate.listed && !best.listed) ||
-        (candidate.listed === best.listed && candidate.inputsKnown && !best.inputsKnown) ||
-        (!best.listed && best.choices && candidate.freeText && candidate.inputsKnown === best.inputsKnown)) best = candidate;
+      // The standard loader's legacy default cannot stand in for a custom ID.
+      if (best && !freeVideoNode && !candidate.listed && !builtInVideoVariant(model)) continue;
+      if (!best || preferGenerator(candidate, best)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
       firstError ??= error;
@@ -216,6 +214,20 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   }
   if (best) return best.plan;
   throw firstError;
+}
+
+type GeneratorPlan = ReturnType<typeof planGenerator>;
+
+function preferGenerator(candidate: GeneratorPlan, current: GeneratorPlan) {
+  if (candidate.inputsKnown !== current.inputsKnown) {
+    // A text field accepts the requested model. Keep its declared image links
+    // ahead of a checkpoint match that would have to guess the frame inputs.
+    const declared = candidate.inputsKnown ? candidate : current;
+    if (declared.freeText || candidate.listed === current.listed) return candidate.inputsKnown;
+  }
+  if (candidate.listed !== current.listed) return candidate.listed;
+  // A dropdown that omits the requested model cannot accept its alias.
+  return !!current.choices && !!candidate.freeText;
 }
 
 function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: string | undefined,
@@ -239,9 +251,11 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   }
   const { choices, freeText } = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name') ?? {};
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
-  const checkpoint = (choices && resolveVideoModel(choices, model, true)) ?? fallback;
+  // A built-in fallback may appear in the dropdown even for an unrelated custom model.
+  const match = choices && resolveVideoModel(choices, model, true);
+  const checkpoint = match ?? fallback;
   const modelSlot = catalog && images && !freeVideoNode ? loaderModelSlot(catalog) : 0;
-  return { plan: { freeVideoNode, output, checkpoint, modelSlot }, choices, freeText, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
+  return { plan: { freeVideoNode, output, checkpoint, modelSlot }, choices, freeText, listed: match !== undefined, inputsKnown };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
