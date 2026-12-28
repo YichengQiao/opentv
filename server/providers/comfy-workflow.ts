@@ -72,11 +72,7 @@ export async function prepareComfyVideoWorkflow(
     if (slots.length !== referenceCount || hasGap) {
       // One image request can return multiple files. A planned shortfall can still resolve at dispatch.
       const blocked = hasGap || referenceCount > slots.length;
-      const limit = !hasGap && slots.length === 1 ? 'video_ref_single_image' : 'video_ref_unsupported';
-      throw new NodeValidationError(
-        'OPENTV_LOCAL_H3_WORKFLOW needs one slot per reference image, numbered from {{REF_IMAGE_1}} without gaps.',
-        blocked ? limit : undefined,
-      );
+      throw new NodeValidationError(validationMessage('video_ref_slot_limit', 'en-US'), blocked ? 'video_ref_slot_limit' : undefined);
     }
   }
   // Keep the checked graph in memory until the server assigns the upload names.

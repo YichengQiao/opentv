@@ -10,6 +10,9 @@ import { createWorkflowProviderAdapter, ModelUnavailableError } from '../server/
 import { createServer } from './fixtures/server.ts';
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+import { mutationMessage } from '../server/mcp/tool-failure.ts';
+import { operationFailure } from '../server/workflows/http-jobs.ts';
+import { localDiagnostics } from '../server/providers/local-diagnostics.ts';
 
 test('frame references count once and the declared boundary is inclusive', () => {
   const [model] = compatibleCatalog({ providerId: 'studio', baseUrl: 'https://studio.invalid/v1' },
@@ -267,6 +270,21 @@ function customVideoSlots(t: TestContext, ...slots: number[]) {
 
 for (const engine of ['comfyui', 'freevideo'] as const) {
   for (const slots of [[1], [1, 3]]) {
+    test(`${engine} reports the custom slot error before generating a batch for slots ${slots.join(', ')}`, async t => {
+      customVideoSlots(t, ...slots);
+      const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+      await video(await image('Batch', 2), 'reference-to-video');
+      await assert.rejects(run(true), error => {
+        const message = mutationMessage(error, 'check_state', false);
+        assert.match(message, /one slot per reference image/);
+        assert.match(message, /连续编号/);
+        assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error', reason: 'video_ref_slot_limit' });
+        assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'input');
+        return true;
+      });
+      assert.deepEqual(calls, []);
+    });
+
     test(`${engine} skips a batch that cannot fit custom reference slots ${slots.join(', ')}`, async t => {
       customVideoSlots(t, ...slots);
       const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
