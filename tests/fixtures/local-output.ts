@@ -36,6 +36,10 @@ export const localErrorPages = [
   Buffer.from('Gateway Timeout'.padEnd(94).repeat(4), 'utf16le'),
   Buffer.from('G\u7f51\u5173\u9519\u8bef'.padEnd(94).repeat(4), 'utf16le'),
   Buffer.from('G503 Gateway Timeout'.padEnd(188).repeat(4).slice(0, -1) + '\u2026'),
+  // These 47- and 24-byte log lines align G with every TS or M2TS sync byte.
+  Buffer.from('Graph execution failed: \x1b[31mout of memory\x1b[0m\n'.repeat(16)),
+  Buffer.from('[E] GPU: \x1b[31merror\x1b[0m\n'.repeat(16)),
+  Buffer.from('[E] GPU: \x9b31mfailure\x9b0m\n'.repeat(16), 'latin1'),
   Buffer.from('G'.repeat(400)),
   ...['Bad gateway', '502 Bad Gateway', 'Error', 'Gateway – unavailable', 'Gateway 网关错误', '⚠️ 网关错误']
     .flatMap(message => [...utf16(message), ...utf16(message + '\0')]),

@@ -19,15 +19,21 @@ export function hasMediaExtension(filename: string) {
   return mediaExtensions.has(/\.[^.\\/]+$/.exec(filename.toLowerCase())?.[0] ?? '');
 }
 
+// Terminal colors can use ESC [ or a single CSI byte. The sample may end mid-sequence.
+const terminalColor = /(?:\x1b\[|\x9b)[\d;:]*(?:m|$)|\x1b$/g;
+
 function isTextSample(sample: Buffer, encoding: 'utf-8' | 'utf-16le') {
   try {
     // The last character may straddle the sample boundary. A literal U+FFFD
     // is valid text, so distinguish it from a decoding error.
     const text = new TextDecoder(encoding, { fatal: true }).decode(sample, { stream: true });
-    return !/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]/.test(text.replace(/\0+$/, ''));
+    const plain = text.replace(terminalColor, '').replace(/\0+$/, '');
+    return !/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]/.test(plain);
   } catch (error) {
-    if (error instanceof TypeError) return false;
-    throw error;
+    if (!(error instanceof TypeError)) throw error;
+    // A raw CSI byte is invalid UTF-8. Only accept it in otherwise ASCII diagnostics.
+    return encoding === 'utf-8' && sample.includes(0x9b) &&
+      /^[\t\n\f\r -~]*\0*$/.test(sample.toString('latin1').replace(terminalColor, ''));
   }
 }
 
