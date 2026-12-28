@@ -178,6 +178,23 @@ function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof fr
   return temporary ? 'temporaryMovie' : 'custom';
 }
 
+// Text workflows have no uploaded frames to trace. Only dedicated savers
+// declare what they will write. A generic output can also be a thumbnail.
+export function textVideoSavers(workflow: unknown) {
+  if (!isGraph(workflow)) return;
+  const literal = frameLiterals(workflow);
+  const movieSavers = new Set<string>(), gifSavers = new Set<string>();
+  const candidates: string[] = [];
+  for (const [id, node] of Object.entries(workflow)) {
+    const kind = outputKind(workflow, node, literal);
+    if (!kind) continue;
+    candidates.push(id);
+    if (kind === 'gif') gifSavers.add(id);
+    if (kind === 'movie' || kind === 'custom') movieSavers.add(id);
+  }
+  return { movieSavers, gifSavers, single: candidates.length === 1 ? candidates : undefined };
+}
+
 function dependencies(graph: Graph, node: ComfyNode) {
   const connected = new Set<ComfyNode>();
   function follow(link: unknown) {
@@ -311,11 +328,8 @@ export function acceptsFrameMovie({ checked }: FrameOutputs, nodeIds: string[] =
 }
 
 export function selectVideoOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs | undefined,
-  sources: Map<string, string[]>, preferGif: boolean | undefined, thumbnailsConfirmed: boolean, attempted: number) {
-  // Some adapters return one result under a synthetic history key. Never
-  // infer identity from a single survivor of a multi-output download.
-  const single = selection?.checked.size === 1 && attempted === 1 ? [...selection.primary] : undefined;
-  const ids = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? [];
+  sources: Map<string, string[]>, preferGif: boolean | undefined, thumbnailsConfirmed: boolean) {
+  const ids = (output: typeof outputs[number]) => sources.get(output.sourceUrl ?? '') ?? [];
   const files = selection
     ? outputs.filter(file => file.mimeType === 'image/gif' || acceptsFrameMovie(selection, ids(file))) : outputs;
   let index = files.findIndex(file => {

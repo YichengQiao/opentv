@@ -44,6 +44,96 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
+  for (const gifFirst of [false, true]) for (const dedicated of [false, true]) {
+    const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
+    const source = dedicated ? 'missing text savers' : 'extensionless text downloads';
+    test(engine + ' protects numbered ' + other + ' files with ' + source, async t => {
+      const { graph, dir, service, providerId } = await fixture(t, engine);
+      const saver = (gif: boolean) => gif ? animation('source') : movie('source');
+      graph(dedicated ? { source: { class_type: 'Sampler', inputs: { prompt: '{{PROMPT}}' } },
+        save: saver(gifFirst), one: saver(!gifFirst), two: saver(!gifFirst) }
+        : { save: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } } });
+      const paths = ['take.' + main, 'take-2.' + other, 'take-3.' + other].map(name => join(dir, name));
+      const save = () => service.generateVideo({ model: 'local-h3', prompt: 'shot', providerId,
+        requiredProviderId: providerId, saveToPath: paths[0] });
+      const read = () => Promise.all(paths.map(path => readFile(path)));
+      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+      const a = gifFirst ? VALID_MP4_BUFFER : gif, b = Buffer.from(a);
+      if (gifFirst) b.write('iso2', 8);
+      else b[16] = 0;
+      const primary = gifFirst ? gif : VALID_MP4_BUFFER;
+      const names = ['main.' + main, ...['one', 'two'].map(id => dedicated ? id + '.' + other : id)];
+      const entries: { filename: string; format?: string }[] = names.map(filename => ({ filename }));
+      const first = { files: [entries[1]] };
+      let one: object | undefined = first, failure: Response | undefined;
+      let bodies = [primary, a, b];
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+        if (pathname === '/history/job') return Response.json({ job: { status: { completed: true },
+          outputs: dedicated ? { save: { files: [entries[0]] }, one, two: { files: [entries[2]] } }
+            : { save: { files: entries } } } });
+        assert.equal(pathname, '/view');
+        const index = names.indexOf(searchParams.get('filename')!);
+        if (searchParams.get('filename') === 'thumbnail') return new Response(new Uint8Array(makeValidPng()));
+        if (index === 1 && failure) return failure;
+        return new Response(new Uint8Array(bodies[index]));
+      });
+      await save();
+      const previous = await read();
+      assert.deepEqual(previous, bodies);
+      bodies = [primary, b, a];
+      if (dedicated) {
+        for (one of [undefined, {}, { files: [] }]) {
+          await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+        }
+        one = first;
+      } else {
+        for (failure of [new Response(null, { status: 502 }), new Response(null), new Response(new Uint8Array(makeValidPng()))]) {
+          await assert.rejects(save(), failure.status === 502 ? /HTTP 502/ : { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+        }
+        failure = undefined;
+      }
+      assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
+      assert.deepEqual(await read(), bodies);
+      if (dedicated) {
+        one = { files: [entries[2]] };
+        assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
+      } else {
+        entries.splice(1, 0, { filename: 'thumbnail', format: 'image/png' });
+        await save();
+        assert.deepEqual(await read(), bodies);
+      }
+    });
+  }
+
+  test(engine + ' accepts a lone GIF under a synthetic history key without inferring a missing saver', async t => {
+    const { graph, dir, run } = await fixture(t, engine);
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    let key = 'result';
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+      if (pathname === '/history/job') return Response.json({ job: { outputs: { [key]: { gifs: [{ filename: 'a.gif' }] } } } });
+      assert.equal(pathname, '/view');
+      return new Response(new Uint8Array(gif));
+    });
+    graph({ save: animation('pair') });
+    const path = join(dir, 'take.gif');
+    for (key of ['save', 'result']) {
+      await writeFile(path, 'previous');
+      await run('take.gif');
+      assert.deepEqual(await readFile(path), gif);
+    }
+    graph({ save: animation('pair'), second: animation('pair') });
+    await writeFile(path, 'previous');
+    await assert.rejects(run('take.gif'), { code: 'LOCAL_OUTPUT_INVALID' });
+    assert.equal(await readFile(path, 'utf8'), 'previous');
+  });
+
   for (const source of ['movie', 'gif', 'generic movies', 'mixed GIF savers']) {
     const gifFirst = source === 'gif' || source === 'generic movies';
     const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
