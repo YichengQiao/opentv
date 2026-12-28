@@ -331,30 +331,6 @@ function isMetadata(value: unknown, depth = 0): boolean {
   });
 }
 
-// Normalize diagnostic arguments before splitting on a colon. A quoted
-// filename, Windows drive, URL or HTTP status can contain one. Keep the
-// rest of the line so a prompt describing an error still counts as prose.
-function isDownloadFailure(line: string) {
-  const label = line.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+["']?$/, '')
-    .replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/, '')
-    // A status suffix can include a reason or URL. Only remove a trailing
-    // group, so "Failed to download video (HTTP 404) on a sign" stays prose.
-    .replace(/ (?:\(|\[)(?:http(?:\/[\d.]+)? )?(?:(?:error|status(?: code)?)(?:[:=] ?| ))?[45]\d\d\b[^()[\]]*[)\]]$/, '')
-    // Unquoted local paths may contain spaces. Keep the failure verb after the path.
-    .replace(/^([^:"'\\/]* )(?:[a-z]:)?[\\/][^"']+?\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/, '$1<path>')
-    .replace(/"[^"]+"|'[^']+'|(?:https?:\/\/|[a-z]:[\\/]|\/)\S+/g, '<path>')
-    .replace(/\b(?:from |at )?url:?\s+<path>/g, '<path>')
-    .replace(/(?:^| )\S+\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/g, ' <path>')
-    .split(/:| [-\u2013\u2014] /, 1)[0].trim();
-  const subject = label
-    .replace(/^(?:(?:failed|unable) to|could not|cannot|can't) (?:download|retrieve|fetch|read|open|load|find|locate) /, '')
-    .replace(/ (?:(?:is |was |could )?not (?:be )?found|(?:does not|doesn't) exist|(?:is )?(?:missing|unavailable)|download failed)$/, '');
-  if (subject === label) return /^(?:file |video )?download (?:failed|failure|error)(?: (?:for |from )?<path>)?$/.test(label);
-  const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '')
-    .replace(/ (?:from |at |for )?<path>$/, '');
-  return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
-}
-
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
 function isFailureHeading(text: string, statusField = false) {
@@ -362,7 +338,7 @@ function isFailureHeading(text: string, statusField = false) {
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
   const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
-  if (isTransferFailure(line) || isDownloadFailure(line)) return true;
+  if (isTransferFailure(line)) return true;
   if (/^cannot get \/\S*$/i.test(line)) return true;
   text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
@@ -393,7 +369,7 @@ function isFailureHeading(text: string, statusField = false) {
     if (separated) {
       // Match the complete diagnostic. "404 - Not Found on a sign" can be a prompt.
       return /^(?:missing(?: file| output)?|file missing|access denied|failed|error)$/.test(label) ||
-        isDownloadFailure(reason) || isTransferFailure(reason);
+        isTransferFailure(reason);
     }
   }
   if (/^error(?:$|[.!]|\s+-\s|\s+code(?:\s+\d+)?$)/.test(heading)) return true;
@@ -404,7 +380,11 @@ function isFailureHeading(text: string, statusField = false) {
       return true;
     }
   }
-  return /^(?:(?:render|generation|request) failed|not found|access denied|(?:server|internal|http) error)\b/.test(reason);
+  // A caption can begin with a reason phrase. Only a complete heading or
+  // a diagnostic separator distinguishes it from "Not Found on a billboard".
+  if (/^not found on (?:this|the) server(?:[.!]|$)/.test(reason)) return true;
+  if (/^(?:not found|access denied)(?:$|\s*\(|\s+[-\u2013\u2014]\s+|[.!?]\s|\s+for url\b)/.test(reason)) return true;
+  return /^(?:(?:render|generation|request) failed|(?:server|internal|http) error)\b/.test(reason);
 }
 
 function isDocumentText(text: string) {
@@ -650,7 +630,12 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
       }
     }
     // Plain text can hold a dynamic prompt like {red|blue} or a JSON array of shots.
-    if ((generic && !textFormat) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) return isMetadata(JSON.parse(text));
+    if ((generic && !textFormat) || json || /^(?:\{\s*"|\[\s*\{)/.test(text)) {
+      const value = JSON.parse(text);
+      // Parse first so padded integers or trailing input cannot pass as JSON.
+      if (typeof value === 'number') return isStreamNumber(name, value) ?? isMetadata(value);
+      return isMetadata(value);
+    }
     if (format === 'text/vtt') return /^WEBVTT(?:\s|$)/.test(text);
     if (format === 'application/x-subrip' || format === 'text/srt' || format === 'text/x-srt') {
       return /^(?:\d+\s+)?\d{2}:\d{2}:\d{2},\d{3}\s+-->\s+\d{2}:\d{2}:\d{2},\d{3}/.test(text);

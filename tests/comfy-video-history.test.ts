@@ -369,6 +369,9 @@ for (const engine of ['comfyui', 'freevideo']) {
         const original = files[slot];
         for (const message of [
           '504 Gateway Time-out', 'TimeoutError: The read operation timed out',
+          'stream has been aborted', 'AxiosError: stream has been aborted', 'CanceledError: canceled',
+          'AxiosError: Request failed with status code 404', 'Not Found - missing clip', 'Access denied: expired',
+          'Not Found on this server.', 'Not Found (missing clip)', 'Access denied — expired',
           'The operation was canceled.', 'The system cannot find the file specified.',
           'File does not exist', 'Failed to download video', 'Video file not found',
           '404 - File not found', '404 - Missing file', '500 - Internal server error.', '502\u2014Bad Gateway',
@@ -433,6 +436,10 @@ for (const engine of ['comfyui', 'freevideo']) {
           { code: 'ERR_STREAM_PREMATURE_CLOSE' }, { message: 'terminated' },
           { code: 'ABORT_ERR' }, { cause: { code: 'ABORT_ERR' } },
           { message: 'canceled', name: 'CanceledError', code: 'ERR_CANCELED' },
+          { name: 'AxiosError', message: 'stream has been aborted', code: 'ERR_BAD_RESPONSE', status: 200 },
+          { code: 'ERR_BAD_RESPONSE', message: 'stream has been aborted', status: 200 },
+          { code: 'ERR_BAD_RESPONSE', message: 'maxContentLength size of 32 exceeded', status: 200 },
+          'CanceledError: canceled', 'AxiosError: stream has been aborted',
           { name: 'CanceledError' }, { cause: { code: 'ERR_CANCELED' } },
           { response: { status: 404, statusText: 'Not Found' } }, { cause: { response: { status: 502 } } },
           { detail: 404 }, { message: 500 }, { cause: 503 },
@@ -483,6 +490,35 @@ for (const engine of ['comfyui', 'freevideo']) {
         await save();
         assert.deepEqual(await read(), clips);
       }
+    }
+  });
+
+  it(engine + ' keeps scene descriptions and JSON stream counts outside video slots', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    const counts = ['nb_frames', 'nb_read_frames', 'nb_read_packets'];
+    const prompts = ['...', 'Not Found on a billboard', 'Access denied on a neon sign',
+      'CanceledError: canceled on a monitor', 'AxiosError: stream has been aborted on a sign'];
+    for (const [filename, value, header] of [
+      ...prompts.flatMap(text => [['prompt', text, 'text/plain'], ['prompt', text, 'application/octet-stream'],
+        ['prompt', JSON.stringify(text), 'application/json']]),
+      ...counts.map(name => [name, '500', 'application/json']),
+      ['nb_frames', '5e2', 'application/json'], ['nb_read_frames', '500.0', 'application/json'],
+      ['prompt', '{"code":"ERR_BAD_RESPONSE","seed":500}', 'application/json'],
+    ]) {
+      await reset();
+      files[1] = { filename, header, clip: Buffer.from(value) };
+      await save();
+      const saved = [clips[0], clips[2], previous[2]];
+      assert.deepEqual(await read(), saved);
+      files[1].format = 'video/mp4';
+      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, value);
+      assert.deepEqual(await read(), saved);
+    }
+    await reset();
+    for (const value of ['0500', '+500', '500.', '5e', '500.5', '-1', '1e999', '500 null']) {
+      files[1] = { filename: 'nb_frames', header: 'application/json', clip: Buffer.from(value) };
+      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, value);
+      assert.deepEqual(await read(), previous);
     }
   });
 

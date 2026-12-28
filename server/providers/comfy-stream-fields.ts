@@ -30,17 +30,18 @@ const channelLayouts = new Set(`
 
 // A frame count of 500 is not an HTTP status. Only interpret numeric exports
 // here so that N/A and formatted durations still reach their own validators.
-export function isStreamNumber(name: string, value: string): boolean | undefined {
-  if (!/^[+-]?[\d.][\d.eE+-]*$/.test(value)) return;
+export function isStreamNumber(name: string, value: string | number): boolean | undefined {
+  if (typeof value === 'string' && !/^[+-]?[\d.][\d.eE+-]*$/.test(value)) return;
   const finite = Number.isFinite(Number(value));
+  // JSON numbers can use exponents. FFprobe's plain writer emits decimal text.
   switch (name) {
-    case 'start_pts': return /^-?\d+$/.test(value) && finite;
-    case 'start_time': return /^-?\d+(?:\.\d+)?$/.test(value) && finite;
-    case 'duration': return /^\d+(?:\.\d+)?$/.test(value) && finite;
+    case 'start_pts': return typeof value === 'number' ? Number.isInteger(value) : finite && /^-?\d+$/.test(value);
+    case 'start_time': return finite && (typeof value === 'number' || /^-?\d+(?:\.\d+)?$/.test(value));
+    case 'duration': return finite && (typeof value === 'number' ? value >= 0 : /^\d+(?:\.\d+)?$/.test(value));
     case 'duration_ts': case 'bit_rate': case 'max_bit_rate': case 'bits_per_raw_sample':
     case 'nb_frames': case 'nb_read_frames': case 'nb_read_packets':
     case 'sample_rate': case 'channels': case 'bits_per_sample':
-      return /^\d+$/.test(value) && finite;
+      return typeof value === 'number' ? value >= 0 && Number.isInteger(value) : finite && /^\d+$/.test(value);
   }
 }
 

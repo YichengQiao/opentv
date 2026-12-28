@@ -14,17 +14,47 @@ const fileErrorCodes = new Set([
   'EMFILE', 'ENFILE', 'ENAMETOOLONG', 'EBUSY', 'EINVAL', 'EFBIG', 'EDQUOT', 'ECANCELED', 'ESTALE',
 ]);
 
-export function isSerializedTransferFailure(error: { name?: unknown; code?: unknown; syscall?: unknown; path?: unknown } | null | undefined) {
+export function isSerializedTransferFailure(error: { name?: unknown; code?: unknown; message?: unknown; syscall?: unknown; path?: unknown } | null | undefined) {
   if (error?.name === 'AbortError' || error?.name === 'TimeoutError' || error?.name === 'CanceledError') return true;
   if (isTransferCode(error?.code)) return true;
+  // Axios can retain HTTP 200 when the stream closes after the headers.
+  if (error?.code === 'ERR_BAD_RESPONSE' && typeof error.message === 'string' && error.message.trim()) return true;
   if (typeof error?.code !== 'string' || !fileErrorCodes.has(error.code)) return false;
   return typeof error.path === 'string' || typeof error.syscall === 'string';
+}
+
+// Normalize diagnostic arguments before splitting on a colon. A quoted
+// filename, Windows drive, URL or HTTP status can contain one. Keep the
+// rest of the line so a prompt describing an error still counts as prose.
+function isDownloadFailure(line: string) {
+  const label = line.toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+["']?$/, '')
+    .replace(/^(?:error )?(?:(?:http )?[45]\d\d )?/, '')
+    // A status suffix can include a reason or URL. Only remove a trailing
+    // group, so "Failed to download video (HTTP 404) on a sign" stays prose.
+    .replace(/ (?:\(|\[)(?:http(?:\/[\d.]+)? )?(?:(?:error|status(?: code)?)(?:[:=] ?| ))?[45]\d\d\b[^()[\]]*[)\]]$/, '')
+    // Unquoted local paths may contain spaces. Keep the failure verb after the path.
+    .replace(/^([^:"'\\/]* )(?:[a-z]:)?[\\/][^"']+?\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/, '$1<path>')
+    .replace(/"[^"]+"|'[^']+'|(?:https?:\/\/|[a-z]:[\\/]|\/)\S+/g, '<path>')
+    .replace(/\b(?:from |at )?url:?\s+<path>/g, '<path>')
+    .replace(/(?:^| )\S+\.(?:mp4|webm|mkv|mov|avi|gif)(?= |$)/g, ' <path>')
+    .split(/:| [-\u2013\u2014] /, 1)[0].trim();
+  const subject = label
+    .replace(/^(?:(?:failed|unable) to|could not|cannot|can't) (?:download|retrieve|fetch|read|open|load|find|locate) /, '')
+    .replace(/ (?:(?:is |was |could )?not (?:be )?found|(?:does not|doesn't) exist|(?:is )?(?:missing|unavailable)|download failed)$/, '');
+  if (subject === label) return /^(?:file |video )?download (?:failed|failure|error)(?: (?:for |from )?<path>)?$/.test(label);
+  const resource = subject.replace(/^(?:(?:the|a) )?(?:(?:requested|generated|source|output) )?/, '')
+    .replace(/ (?:from |at |for )?<path>$/, '');
+  return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
 }
 
 // HTTP clients can include a URL in the diagnostic. Check the structured
 // prefix before splitting on colons, then match short transport errors in full.
 export function isTransferFailure(line: string) {
-  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror):\s*/i, '');
+  if (isDownloadFailure(line)) return true;
+  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror|axioserror|cancelederror):\s*/i, '');
+  if (/^(?:request |response )?stream (?:has been |was )?aborted$/i.test(message)) return true;
+  if (/^(?:AxiosError|CanceledError):\s*cancell?ed$/i.test(line)) return true;
+  if (/^request failed with status code [45]\d\d$/i.test(message)) return true;
   // Node can serialize just the DOMException message, with no name or code.
   // Match the complete line so a prompt can still quote it in a sentence.
   const reason = message.replace(/^(?:AbortError|TimeoutError)(?: \[ABORT_ERR\])?:\s*/i, '');
