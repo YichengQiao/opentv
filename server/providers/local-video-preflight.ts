@@ -141,10 +141,19 @@ function checkRequiredInputs(catalog: ComfyObjectInfo, generator: string) {
   }
 }
 
+function inputType(field: unknown[] | undefined) {
+  const type = field?.[0];
+  if (type !== 'COMFY_MATCHTYPE_V3') return type;
+  // V3 MatchType accepts any connection unless its template narrows the allowed types.
+  const options = field?.[1];
+  const template = record(options) ? options.template : undefined;
+  return record(template) && typeof template.allowed_types === 'string' ? template.allowed_types : '*';
+}
+
 function loaderModelSlot(catalog: ComfyObjectInfo) {
   const outputs = catalog.MiniMaxH3Loader.output;
   const input = catalog.MiniMaxH3Sampler.input;
-  const model = (input?.required?.model ?? input?.optional?.model)?.[0];
+  const model = inputType(input?.required?.model ?? input?.optional?.model);
   // Older catalogs omit socket types. Keep the original link unless both ends are known.
   if (!Array.isArray(outputs) || !outputs.length || outputs.some(type => typeof type !== 'string' || !type.trim()) ||
     typeof model !== 'string' || !model.trim()) return 0;
@@ -162,7 +171,7 @@ function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: Image
   // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
   if (!imageSlots.some(field)) return !imageSlots.some(name => images[name]);
   for (const name of imageSlots) {
-    const type = field(name)?.[0];
+    const type = inputType(field(name));
     const acceptsImage = typeof type === 'string' && type.split(',').some(t => ['IMAGE', '*'].includes(t.trim()));
     if (images[name] ? !acceptsImage : input?.required?.[name]) {
       throw new LocalVideoError('invalid_request', undefined, name);

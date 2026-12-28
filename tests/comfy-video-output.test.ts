@@ -312,6 +312,31 @@ for (const engine of ['comfyui', 'freevideo']) {
   });
 }
 
+function matchType(template_id: string, allowed_types: string) {
+  return ['COMFY_MATCHTYPE_V3', { template: { template_id, allowed_types } }];
+}
+
+test('V3 frame inputs accept images and skip a mask-only generator', async t => {
+  const generator = (first: string) => ({ output: ['VIDEO'], input: {
+    required: { first_frame: matchType('first', first) }, optional: { last_frame: matchType('last', '*') },
+  } });
+  const graph = await submit(t, {
+    LoadImage: {}, SaveVideo,
+    FreeVideoGenerate: generator('MASK'), MiniMaxH3Generate: generator('MASK, IMAGE'),
+  }, 'freevideo', '', [VALID_PNG_BUFFER, Buffer.from(VALID_PNG_BUFFER)]);
+  assert.equal(graph[3].class_type, 'MiniMaxH3Generate');
+  assert.deepEqual(graph[3].inputs.first_frame, ['1', 0]);
+  assert.deepEqual(graph[3].inputs.last_frame, ['2', 0]);
+});
+
+test('a V3 sampler model restriction selects the matching loader output', async t => {
+  const graph = await submit(t, {
+    SaveVideo, MiniMaxH3Loader: { output: ['CLIP', 'H3_MODEL'] },
+    MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { model: matchType('model', 'H3_MODEL') } } },
+  });
+  assert.deepEqual(graph[2].inputs.model, ['1', 1]);
+});
+
 test('a listed checkpoint cannot displace a working generator when the loader and sampler disagree', async t => {
   const graph = await submit(t, {
     ...direct, SaveVideo,
