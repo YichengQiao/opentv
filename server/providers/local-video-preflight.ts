@@ -141,6 +141,22 @@ function checkRequiredInputs(catalog: ComfyObjectInfo, generator: string) {
   }
 }
 
+function loaderModelSlot(catalog: ComfyObjectInfo) {
+  const outputs = catalog.MiniMaxH3Loader.output;
+  const input = catalog.MiniMaxH3Sampler.input;
+  const model = (input?.required?.model ?? input?.optional?.model)?.[0];
+  // Older catalogs omit socket types. Keep the original link unless both ends are known.
+  if (!Array.isArray(outputs) || !outputs.length || outputs.some(type => typeof type !== 'string' || !type.trim()) ||
+    typeof model !== 'string' || !model.trim()) return 0;
+  const types = (value: string) => value.split(',').map(type => type.trim());
+  const any = ['*', 'COMFY_MATCHTYPE_V3'];
+  const accepted = types(model);
+  if (accepted.some(type => any.includes(type))) return 0;
+  const slot = outputs.findIndex(output => types(output).some(type => any.includes(type) || accepted.includes(type)));
+  if (slot < 0) throw new LocalVideoError('invalid_request', undefined, 'MiniMaxH3Sampler');
+  return slot;
+}
+
 function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: ImageInputs) {
   const field = (name: string) => input?.required?.[name] ?? input?.optional?.[name];
   // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
@@ -215,7 +231,8 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   const { choices, freeText } = modelOptions(catalog?.[loader], freeVideoNode ? 'model' : 'model_name') ?? {};
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
   const checkpoint = (choices && resolveVideoModel(choices, model, true)) ?? fallback;
-  return { plan: { freeVideoNode, output, checkpoint }, choices, freeText, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
+  const modelSlot = catalog && images && !freeVideoNode ? loaderModelSlot(catalog) : 0;
+  return { plan: { freeVideoNode, output, checkpoint, modelSlot }, choices, freeText, listed: choices?.includes(checkpoint) ?? false, inputsKnown };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {

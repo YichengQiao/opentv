@@ -412,7 +412,7 @@ async function buildComfyVideoWorkflow(opts: {
   workflow[samplerId] = {
     class_type: 'MiniMaxH3Sampler',
     inputs: {
-      model: [loaderId, 0],
+      model: [loaderId, opts.plan.modelSlot],
       prompt: opts.prompt,
       width: opts.width,
       height: opts.height,

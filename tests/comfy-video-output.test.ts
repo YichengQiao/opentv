@@ -297,6 +297,47 @@ test('keeps the original warning when no other generator has a usable output', a
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' connects the sampler to the matching loader output before saving video', async t => {
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      MiniMaxH3Loader: { output: ['CLIP', 'H3_MODEL'] },
+      MiniMaxH3Sampler: { output: ['AUDIO', 'VIDEO'], input: {
+        required: { model: ['MODEL, H3_MODEL'], first_frame: ['IMAGE'] },
+      } },
+    }, engine, '', [VALID_PNG_BUFFER]);
+    assert.deepEqual(graph[3].inputs.model, ['2', 1]);
+    assert.deepEqual(graph[3].inputs.first_frame, ['1', 0]);
+    assert.deepEqual(graph[4].inputs.video, ['3', 1]);
+  });
+}
+
+test('a listed checkpoint cannot displace a working generator when the loader and sampler disagree', async t => {
+  const graph = await submit(t, {
+    ...direct, SaveVideo,
+    MiniMaxH3Loader: { output: ['CLIP'], input: { required: { model_name: [['MiniMax-H3-FL2VA']] } } },
+    MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { model: ['H3_MODEL'] } } },
+  });
+  assert.equal(graph[1].class_type, 'FreeVideoMiniMaxH3');
+});
+
+test('incompatible loader outputs stop the shot before dispatch or upload', async t => {
+  const calls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    calls.push(new URL(url).pathname);
+    return Response.json({
+      LoadImage: {}, SaveVideo,
+      MiniMaxH3Loader: { output: ['CLIP', 'VAE'] },
+      MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { model: ['H3_MODEL'], first_frame: ['IMAGE'] } } },
+    });
+  });
+  await assert.rejects(generateLocalVideo({
+    notes: 'engine=comfyui', model: 'local/minimax-h3-fl2va', prompt: 'test', image: VALID_PNG_BUFFER,
+    beforeDispatch: async () => { calls.push('dispatch'); },
+  }, {}), { code: 'local_video_invalid_request' });
+  assert.deepEqual(calls, ['/object_info']);
+});
+
 test('ComfyUI turns sampler frames into a video before passing them to native SaveVideo', async t => {
   const graph = await submit(t, { ...h3, CreateVideo, SaveVideo });
   assert.equal(graph[1].class_type, 'MiniMaxH3Loader');
