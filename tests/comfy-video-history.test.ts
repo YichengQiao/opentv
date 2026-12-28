@@ -334,9 +334,18 @@ for (const engine of ['comfyui', 'freevideo']) {
       'stream=' + fields.join(','), '-of', 'json', 'pipe:0'], { input: clips[1], encoding: 'utf8' });
     const [stream] = JSON.parse(metadata).streams;
     await reset();
-    for (const filename of fields) {
-      assert.equal(typeof stream[filename], 'string', filename);
-      files[1] = { filename, clip: Buffer.from(stream[filename]), header: 'application/octet-stream' };
+    // Unlike JSON, FFprobe's default writer emits unavailable values as N/A.
+    const unavailable = ['id', 'start_pts', 'start_time', 'duration_ts', 'duration', 'bit_rate', 'max_bit_rate',
+      'bits_per_raw_sample', 'nb_frames', 'nb_read_frames', 'nb_read_packets'];
+    for (const [filename, value] of [
+      ...fields.map(field => [field, stream[field]]),
+      ...unavailable.map(field => [field, 'N/A']),
+      ['codec_tag', '0x0000'], ['color_range', 'tv'], ['color_range', 'pc'], ['color_space', 'bt709'],
+      ['color_space', 'bt2020nc'], ['color_transfer', 'smpte2084'], ['color_primaries', 'bt2020'],
+      ['color_range', 'unknown'], ['color_space', 'unknown'], ['color_transfer', 'unknown'], ['color_primaries', 'unknown'],
+    ]) {
+      assert.equal(typeof value, 'string', filename);
+      files[1] = { filename, clip: Buffer.from(value), header: 'application/octet-stream' };
       const result = await save();
       assert.equal(result.outputs.length, 2);
       const saved = await read();
@@ -355,6 +364,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         await reset();
         const original = files[slot];
         for (const message of [
+          '504 Gateway Time-out', 'TimeoutError: The read operation timed out',
+          'The operation was canceled.', 'The system cannot find the file specified.',
           'File does not exist', 'Failed to download video', 'Video file not found',
           '404 - File not found', '404 - Missing file', '500 - Internal server error.', '502\u2014Bad Gateway',
           '404 \u2013 File not found', 'Error 504 - Gateway Timeout',
@@ -417,6 +428,9 @@ for (const engine of ['comfyui', 'freevideo']) {
           { code: 'UND_ERR_RES_CONTENT_LENGTH_MISMATCH' }, { cause: { code: 'UND_ERR_SOCKET' } },
           { code: 'ERR_STREAM_PREMATURE_CLOSE' }, { message: 'terminated' },
           { code: 'ABORT_ERR' }, { cause: { code: 'ABORT_ERR' } },
+          { detail: { status: 404, message: 'Not Found' } }, { cause: { cause: { code: 'ABORT_ERR' } } },
+          { detail: [{ cause: { cause: { code: 'ETIMEDOUT' } } }] },
+          { cause: { detail: { message: 'The system cannot find the file specified.' } } },
           { code: 'ENOENT', syscall: 'open', path: 'take.mp4' }, { code: 'EIO', syscall: 'read' },
           { cause: { code: 'EACCES', path: 'take.mp4' } }, { cause: { code: 'EISDIR', syscall: 'read' } },
           { detail: 'Response body length does not match content-length header' },
@@ -496,6 +510,10 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['pixel_format', 'gray16le'], ['pixel_format', 'gbrp'], ['pixel-format', 'gbrap10le'],
       ['pixel_format', 'cuda'], ['pixel_format', 'grayf32be'], ['pixel_format', 'rgba64le'], ['pixel_format', 'p210le'],
       ['prompt', 'connect ECONNREFUSED appears on a screen'], ['prompt', 'getaddrinfo ENOTFOUND on a sign'],
+      ['prompt', '504 Gateway Time-out on a sign'], ['prompt', 'TimeoutError: The read operation timed out on screen'],
+      ['prompt', 'The operation was canceled. Fade to black.'], ['prompt', 'The system cannot find the file specified on the poster'],
+      ['prompt', '{"detail":{"code":404,"seed":42}}'], ['prompt', '{"settings":{"status":404}}'],
+      ['prompt', '{"cause":{"cause":{"message":"The operation was canceled in a story"}}}'],
       ['prompt', 'Incomplete response to an invitation'], ['prompt', 'Response ended prematurely in the story'],
       ['prompt', 'Fetch failed on the scoreboard'], ['prompt', 'Socket hang up appears on the screen'],
       ['prompt', "Client error '404 Not Found' on a shop sign"], ['prompt', '404, a message on a door'],
@@ -531,6 +549,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['model', 'socket hang up'], ['model', 'Wan 2.1 (14B Error)'], ['model', 'Wan 2.1 (fetch failed)'],
       ['codec_long_name', 'File or directory not found'], ['profile', 'Missing'], ['profile', 'High (error)'],
       ['codec_type', 'camera'], ['codec_tag_string', 'fail'], ['codec_tag_string', 'error'], ['codec_tag', '0xZZZZZZZZ'],
+      ['color_space', 'failed'], ['color_range', 'tv failed'], ['color_primaries', 'smpte2084'],
+      ['color_transfer', 'not found'], ['codec_tag', '0x000'], ['codec_tag', '0x123456789'],
+      ['nb_frames', 'N/A failed'], ['color_space', 'N/A'],
       ['chroma_location', 'missing'], ['field_order', 'failed'], ['time_base', '1/0'], ['id', '0x9 failed'],
       ['pix_fmt', 'gray99le'], ['codec_name', 'ECONNREFUSED'], ['codec_name', 'UND_ERR_SOCKET'],
       ['codec_name', 'terminated'], ['avg_frame_rate', '24/0'], ['r_frame_rate', '24/1 failed'],

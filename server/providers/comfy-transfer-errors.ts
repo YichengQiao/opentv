@@ -27,7 +27,8 @@ export function isTransferFailure(line: string) {
   // Node can serialize just the DOMException message, with no name or code.
   // Match the complete line so a prompt can still quote it in a sentence.
   const reason = message.replace(/^(?:AbortError|TimeoutError)(?: \[ABORT_ERR\])?:\s*/i, '');
-  if (/^(?:this|the) operation (?:was aborted(?: due to timeout)?|timed out)$/i.test(reason)) return true;
+  if (/^(?:this|the) (?:read |write )?operation (?:was aborted(?: due to timeout)?|was cancell?ed|timed out)$/i.test(reason)) return true;
+  if (/^the system cannot find the (?:file|path) specified$/i.test(reason)) return true;
   if (/^(?:AbortError|TimeoutError)$/i.test(message)) return true;
   if (/^(?:client|server) error\s+(['"])[45]\d\d\b.*\1\s+for url\b/i.test(message)) return true;
   if (/^[45]\d\d,\s*message\s*=.*,\s*url\s*=/i.test(message)) return true;

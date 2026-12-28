@@ -304,7 +304,9 @@ function isText(buffer: Buffer, header: string | null) {
   return false;
 }
 
-function isMetadata(value: unknown) {
+function isMetadata(value: unknown, depth = 0): boolean {
+  // A deeply wrapped response cannot safely be skipped as metadata.
+  if (depth > 8) return false;
   // Custom nodes export optional settings directly. A bare false differs from {"success":false}.
   if (value === null || typeof value === 'boolean') return true;
   if (typeof value === 'number') return Number.isFinite(value) && !isFailureHeading(String(value));
@@ -316,14 +318,16 @@ function isMetadata(value: unknown) {
       issue && typeof issue === 'object' && 'loc' in issue && Array.isArray(issue.loc) &&
       'msg' in issue && typeof issue.msg === 'string')) return false;
     if (hasReportedError(entry?.error) || hasReportedError(entry?.errors)) return false;
-    if (isSerializedTransferFailure(entry) || isSerializedTransferFailure(entry?.cause)) return false;
+    if (isSerializedTransferFailure(entry)) return false;
     const statuses = [entry?.status, entry?.statusCode, entry?.status_code];
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), true))) return false;
-    const cause = entry?.cause;
-    return [entry?.message, entry?.detail, typeof cause === 'string' ? cause : cause?.message]
-      .every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
+    // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
+    return [entry?.message, entry?.detail, entry?.cause].every(field => {
+      if (typeof field === 'string') return !isFailureHeading(field.trim());
+      return field === null || typeof field !== 'object' || isMetadata(field, depth + 1);
+    });
   });
 }
 
@@ -372,7 +376,7 @@ function isFailureHeading(text: string, statusField = false) {
   const message = heading.replace(/^error\s+/, '');
   const separated = /^[45]\d\d\s*[-\u2013\u2014]\s*/.exec(message);
   const reason = separated ? message.slice(separated[0].length) : message.replace(/^(?:http\s+)?[45]\d\d(?:\s+|$)/, '');
-  if (httpErrors.has(reason)) return true;
+  if (httpErrors.has(reason) || reason === 'gateway time-out') return true;
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;

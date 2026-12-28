@@ -9,6 +9,19 @@ const codecDescriptions = new Set([
   'ALAC (Apple Lossless Audio Codec)', 'FLAC (Free Lossless Audio Codec)', 'ATSC A/52A (AC-3)', 'ATSC A/52B (AC-3, E-AC-3)',
 ]);
 
+const colorSpaces = new Set([
+  'unknown', 'gbr', 'rgb', 'bt709', 'fcc', 'bt470bg', 'smpte170m', 'smpte240m', 'ycgco',
+  'bt2020nc', 'bt2020c', 'smpte2085', 'chroma-derived-nc', 'chroma-derived-c', 'ictcp',
+]);
+const colorTransfers = new Set([
+  'unknown', 'bt709', 'gamma22', 'gamma28', 'smpte170m', 'smpte240m', 'linear', 'log100', 'log316',
+  'iec61966-2-4', 'bt1361e', 'iec61966-2-1', 'bt2020-10', 'bt2020-12', 'smpte2084', 'smpte428', 'arib-std-b67',
+]);
+const colorPrimaries = new Set([
+  'unknown', 'bt709', 'bt470m', 'bt470bg', 'smpte170m', 'smpte240m', 'film', 'bt2020',
+  'smpte428', 'smpte431', 'smpte432', 'jedec-p22', 'ebu3213',
+]);
+
 export function isStreamField(name: string, value: string) {
   switch (name) {
     case 'codec_long_name':
@@ -20,10 +33,19 @@ export function isStreamField(name: string, value: string) {
     case 'codec_tag_string':
       // Non-printable FourCC bytes are written as decimal values in brackets.
       return /^(?:[\w. -]|\[(?:\d{1,2}|1\d\d|2[0-4]\d|25[0-5])\]){4}$/.test(value);
-    case 'codec_tag': return /^0x[\da-f]{8}$/i.test(value);
+    case 'codec_tag': return /^0x[\da-f]{4,8}$/i.test(value);
+    case 'color_range': return /^(?:unknown|tv|pc)$/.test(value);
+    case 'color_space': return colorSpaces.has(value);
+    case 'color_transfer': return colorTransfers.has(value);
+    case 'color_primaries': return colorPrimaries.has(value);
     case 'chroma_location': return /^(?:left|center|topleft|top|bottomleft|bottom|unspecified)$/.test(value);
     case 'field_order': return /^(?:progressive|tt|bb|tb|bt|unknown)$/.test(value);
-    case 'id': return /^0x[\da-f]{1,8}$/i.test(value);
+    case 'id': return value === 'N/A' || /^0x[\da-f]{1,8}$/i.test(value);
+    // The default writer uses N/A when stream timing or counts are unavailable.
+    case 'start_pts': case 'start_time': case 'duration_ts': case 'duration':
+    case 'bit_rate': case 'max_bit_rate': case 'bits_per_raw_sample':
+    case 'nb_frames': case 'nb_read_frames': case 'nb_read_packets':
+      return value === 'N/A';
     case 'time_base': return /^[1-9]\d*\/[1-9]\d*$/.test(value);
     default: return false;
   }
