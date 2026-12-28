@@ -1,11 +1,12 @@
 import path from 'node:path';
+import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { acceptsFrameMovie, selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
-import { invalidLocalImage } from './local-image-output.ts';
+import { invalidLocalImage, localOutputImageMime } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
 function numericNodeId(id: unknown): id is string | number {
@@ -171,14 +172,19 @@ function matchingComfyMime(buffer: Buffer, header: string | null, filename: stri
   return mime.startsWith(image ? 'image/' : 'video/') ? mime : undefined;
 }
 
-const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log']);
+const extraSidecars = new Set(['.jsonl', '.xml', '.yaml', '.yml', '.log',
+  '.latent', '.safetensors', '.npy', '.npz', '.pt', '.pth', '.ckpt', '.pkl', '.zip']);
 
 // ComfyUI can list different media under the same key. Use the history metadata even when /view fails.
-function couldBeImage({ filename, format }: ComfyHistoryOutputItem) {
-  const kind = classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
+function mediaKind({ filename, format }: ComfyHistoryOutputItem) {
+  return classifyDroppedFile(filename, typeof format === 'string' ? format : undefined)?.assetKind;
+}
+
+function couldBeImage(item: ComfyHistoryOutputItem) {
+  const kind = mediaKind(item);
   if (kind) return kind === 'image';
   // Keep unlabelled candidates in the batch so a failed download cannot shift later frames.
-  return !extraSidecars.has(path.extname(filename).toLowerCase());
+  return !extraSidecars.has(path.extname(item.filename).toLowerCase()) && !hasMediaExtension(item.filename);
 }
 
 // An error page can have any label, and even the MIME type of the clip. Every video
@@ -221,7 +227,7 @@ export const collectComfyOutputs = collectComfyOutputBatch.bind(null, {});
 export async function collectComfyOutputBatch(
   { frameOutputs, preferGif }: Pick<ComfyPromptOptions, 'frameOutputs' | 'preferGif'>,
   items: ComfyHistoryOutputItem[], image: boolean, signal: AbortSignal | undefined,
-  download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string }>,
+  download: (item: ComfyHistoryOutputItem) => Promise<{ buffer: Buffer; header: string | null; sourceUrl: string; status: number }>,
 ) {
   const saved = items.filter(item => item.type !== 'input' && item.type !== 'temp');
   const previews = items.filter(item => item.type === 'temp');
@@ -272,10 +278,14 @@ export async function collectComfyOutputBatch(
         if (checkImageSlot) missingOutput ??= error;
         continue;
       }
-      const { buffer, header, sourceUrl } = file;
-      // An empty file can come from a placeholder node, so it is not a failed clip.
-      const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
-      const mimeType = matchingComfyMime(buffer, header, filename, image);
+      const { buffer, header, sourceUrl, status } = file;
+      const expectedClip = !image && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
+      // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a 204/205.
+      if (expectedClip && (status === 204 || status === 205)) {
+        throw Object.assign(new Error('Local generation completed without usable video output'), { code: 'LOCAL_OUTPUT_INVALID' });
+      }
+      const failedClip = expectedClip && isText(buffer);
+      const mimeType = image ? localOutputImageMime(buffer) : matchingComfyMime(buffer, header, filename);
       if (mimeType && !failedClip) {
         if (movieSlot && kind === 'movie' && mimeType === 'image/gif') throw incompleteFrameBatch();
         // A GIF saver can return bad bytes even with a video content type.
@@ -307,12 +317,15 @@ export async function collectComfyOutputBatch(
         remaining.delete(item);
       }
       const declared = matchingComfyMime(Buffer.from([0]), null, filename, image)
-        || matchingComfyMime(Buffer.from([0]), header, '', image);
-      if (!declared && matchingComfyMime(buffer, header, filename, !image)) continue;
+        || matchingComfyMime(Buffer.from([0]), header, '', image)
+        || (image && mediaKind(item) === 'image');
+      // Only an image or a known sidecar may leave this slot. Anything else could be a failed frame.
+      // An error can come back under any label, so without a telling file name only the content counts.
+      const imageSlot = checkImageSlot || (image && couldBeImage({ filename }));
+      if (!declared && (imageSlot ? isMediaContent(buffer) : matchingComfyMime(buffer, header, filename, !image))) continue;
       const error = Object.assign(new Error('Local generation completed without usable output'), { code: 'LOCAL_OUTPUT_INVALID' });
       if (batch === saved) invalidOutput ??= error;
-      const otherMedia = /^(audio|video)\//i.test(header?.trim() ?? '');
-      if (checkImageSlot && (declared || (!otherMedia && invalidLocalImage(buffer)))) missingOutput ??= error;
+      if (imageSlot) missingOutput ??= error;
       if (failedClip) missingOutput ??= error;
     }
     const confirmed = !!confirmThumbnails?.size && !pending.size && !remaining.size;
