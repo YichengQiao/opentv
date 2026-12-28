@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentCanvasReceipt, CanvasDocument, AgentExecutionMode, AgentExplicitSettings, AgentSession, WorkflowJob } from '../../shared/types.ts';
 import { parseWorkflowScope } from '../../shared/workflow-scope.ts';
-import { computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
+import { canonicalCanvasJson, computeStructuralCanvasRevision } from '../projects/canvas-revision.ts';
 import { CanvasRevisionConflictError, type ProjectStore } from '../projects/store.ts';
 import type { RequestTrackingContext } from '../tracking.ts';
 import type { RunNodeOptions } from '../workflows/executor.ts';
@@ -119,7 +119,12 @@ function canvasChanges(before: CanvasDocument, after: CanvasDocument): AgentCanv
     kind: 'edited', name: after.name, canvasId: after.id, revision: after.revision!,
     changes: {
       added: after.nodes.filter(node => !old.has(node.id)).map(node => node.id),
-      updated: after.nodes.filter(node => old.has(node.id) && !isDeepStrictEqual(old.get(node.id), node)).map(node => node.id),
+      updated: after.nodes.filter(node => {
+        const previous = old.get(node.id);
+        if (!previous || isDeepStrictEqual(previous, node)) return false;
+        // Cleared fields and signed zero can differ in memory but save identically.
+        return canonicalCanvasJson(previous) !== canonicalCanvasJson(node);
+      }).map(node => node.id),
       deleted: before.nodes.filter(node => !current.has(node.id)).map(node => node.id),
       connected: [...edges].filter(id => !oldEdges.has(id)),
       disconnected: [...oldEdges].filter(id => !edges.has(id)),

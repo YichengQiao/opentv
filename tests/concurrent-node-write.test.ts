@@ -12,18 +12,19 @@ import { CanvasRevisionConflictError, ProjectStore } from '../server/projects/st
 import { WorkflowExecutor, type ProviderGatewayLike } from '../server/workflows/executor.ts';
 import { formatAgentToolSummary, formatConsumerAgentError } from '../shared/agent-utils.ts';
 import { sanitizeUserErrorMessage } from '../shared/media-limit.ts';
+import type { NodeStylePresets } from '../shared/node-presets.ts';
 import type { AgentCanvasReceipt } from '../shared/types.ts';
 import { VALID_PNG_BUFFER } from './fixtures/media.ts';
 import { createServer } from './fixtures/server.ts';
 
-async function setupTwoShotCanvas(t: TestContext) {
+async function setupTwoShotCanvas(t: TestContext, secondPosition?: { x: number; y: number }) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-concurrent-write-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const store = new ProjectStore(root);
   const { project, canvas } = await store.createProject({ name: 'Concurrent writes' });
   const ids = [project.id, canvas.id] as const;
   await store.addNode(...ids, { id: 'shot-1', type: 'image', data: { prompt: 'shot 1' } });
-  const { canvas: ready } = await store.addNode(...ids, { id: 'shot-2', type: 'image', data: { prompt: 'shot 2' } });
+  const { canvas: ready } = await store.addNode(...ids, { id: 'shot-2', type: 'image', position: secondPosition, data: { prompt: 'shot 2' } });
   return { ids, store, revision: ready.revision! };
 }
 
@@ -159,19 +160,45 @@ test('sanitizeUserErrorMessage replaces raw Canvas revision conflict SHA copy wi
 });
 
 async function setupReceiptTurn(t: TestContext) {
-  const { ids, store, revision } = await setupTwoShotCanvas(t);
+  const { ids, store, revision } = await setupTwoShotCanvas(t, { x: 0, y: 0 });
   const receipts: AgentCanvasReceipt[] = [];
   const turn = new TurnGuard({
     projectId: ids[0], canvasId: ids[1], revision,
     mode: 'auto', selectedNodeIds: [], initialNodeIds: ['shot-1', 'shot-2'], requiredProviderIds: {},
   }, 'edit prompts', undefined, receipt => receipts.push(receipt));
-  const update = (nodeId: string, change: { prompt?: string; position?: { x: number; y: number } }) => callOpenTvMcpTool(
+  type Edit = { prompt?: string; position?: { x: number; y: number }; presets?: NodeStylePresets };
+  const update = (nodeId: string, change: Edit) => callOpenTvMcpTool(
     'opentv_update_node',
     { projectId: ids[0], canvasId: ids[1], nodeId, expectedRevision: turn.binding.revision, ...change },
     { projectStore: store, providers: { listModels: async () => [] } as never, executor: {} as never, templateStore: {} as never, turn },
   );
   return { ids, store, receipts, update };
 }
+
+for (const editFirst of [false, true]) {
+  test(`MCP receipts omit a cleared preset ${editFirst ? 'alongside another edit' : 'with no other edits'}`, async t => {
+    const { ids, store, receipts, update } = await setupReceiptTurn(t);
+    if (editFirst) assert.ok(!(await update('shot-1', { prompt: 'new' })).isError);
+    const before = await store.getCanvas(...ids);
+    const expected = editFirst ? ['shot-1'] : [];
+    for (const presets of [{}, { styleIds: [] }, { styleId: '  ' }]) {
+      assert.ok(!(await update('shot-2', { presets: { styleId: 'film' } })).isError);
+      assert.deepEqual(receipts.at(-1)?.changes?.updated, [...expected, 'shot-2']);
+      assert.ok(!(await update('shot-2', { presets })).isError);
+      const saved = await store.getCanvas(...ids);
+      assert.deepEqual(saved.nodes, before.nodes);
+      assert.equal(saved.revision, before.revision);
+      assert.deepEqual(receipts.at(-1)?.changes?.updated, expected);
+    }
+  });
+}
+
+test('MCP receipts treat a move back to negative zero as a full revert', async t => {
+  const { receipts, update } = await setupReceiptTurn(t);
+  assert.ok(!(await update('shot-2', { position: { x: 12, y: 0 } })).isError);
+  assert.ok(!(await update('shot-2', { position: { x: -0, y: 0 } })).isError);
+  assert.deepEqual(receipts.map(r => r.changes?.updated), [['shot-2'], []]);
+});
 
 for (const timing of ['before readback', 'between calls']) {
   test(`MCP edit receipts exclude another node dragged ${timing}`, async t => {
