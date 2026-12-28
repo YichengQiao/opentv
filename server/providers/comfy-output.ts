@@ -198,6 +198,10 @@ function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
     || classifyDroppedFile(filename)?.assetKind === 'video';
 }
 
+function incompleteFrameBatch() {
+  return Object.assign(new Error('Incomplete local output batch'), { code: 'LOCAL_OUTPUT_INVALID' });
+}
+
 function invalidFrameGif() {
   return Object.assign(new Error('Invalid or incomplete GIF output'), { code: 'LOCAL_OUTPUT_INVALID' });
 }
@@ -224,13 +228,23 @@ export async function collectComfyOutputBatch(
     if (batch === previews && (pending.size || remaining.size)) break;
     const outputs = [];
     let missingOutput: Error | undefined;
+    // A completed history can omit a saver entirely. Multiple savers of one kind
+    // must all be accounted for, even when they share a single download.
+    const pendingGifs = new Set(frameOutputs && frameOutputs.gifSavers.size > 1 ? frameOutputs.gifSavers : []);
+    const pendingMovies = new Set(frameOutputs && frameOutputs.movieSavers.size > 1 ? frameOutputs.movieSavers : []);
+    // A single saver can also list multiple movies alongside a requested GIF.
+    const companions = new Set(preferGif && frameOutputs ? batch.filter(item =>
+      item.nodeIds?.some(id => frameOutputs.movieSavers.has(id)) &&
+      (declaresVideo(item) || !path.extname(item.filename))) : []);
     for (const item of batch) {
       attempted++;
       const gifSaver = frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id));
-      const namedGif = gifSaver && /\.gif$/i.test(item.filename);
+      const gifSlot = gifSaver && (!path.extname(item.filename) || /\.gif$/i.test(item.filename) ||
+        /^image\/gif\b/i.test(item.format ?? ''));
       // Only a lone, non-primary GIF can be omitted without shifting another numbered take.
-      const optionalGif = namedGif && batch === saved && saved.length === 2 && frameOutputs?.requireMovie &&
+      const optionalGif = gifSlot && batch === saved && saved.length === 2 && frameOutputs?.requireMovie &&
         item.nodeIds?.every(id => !frameOutputs.primary.has(id));
+      const numberedMovie = companions.size > 1 && companions.has(item);
       const { filename } = item;
       const checkImageSlot = image && couldBeImage(item);
       let file;
@@ -243,7 +257,7 @@ export async function collectComfyOutputBatch(
           downloadError ??= error;
           continue;
         }
-        if (gifSaver) missingOutput ??= error;
+        if (gifSaver || numberedMovie) missingOutput ??= error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
         if (checkImageSlot) missingOutput ??= error;
@@ -256,20 +270,23 @@ export async function collectComfyOutputBatch(
       if (mimeType && !failedClip) {
         outputs.push({ buffer, mimeType, sourceUrl });
         // A GIF saver can return bad bytes even with a video content type.
-        if (frameOutputs && (namedGif || mimeType === 'image/gif') &&
+        if (frameOutputs && (gifSlot || mimeType === 'image/gif') &&
             (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
           if (!optionalGif) throw invalidFrameGif();
           outputs.pop();
           continue;
         }
-        if (frameOutputs && item.nodeIds) sources.set(sourceUrl, item.nodeIds);
+        if (frameOutputs && item.nodeIds) {
+          sources.set(sourceUrl, item.nodeIds);
+          const pendingSavers = mimeType === 'image/gif' ? pendingGifs : pendingMovies;
+          for (const id of item.nodeIds) pendingSavers.delete(id);
+        }
         continue;
       }
       if (optionalGif) continue;
       // An empty response or a still in a saved GIF slot must not renumber the next animation.
-      if (gifSaver && (!path.extname(filename) || /\.gif$/i.test(filename) || /^image\/gif\b/i.test(item.format ?? ''))) {
-        missingOutput ??= invalidFrameGif();
-      }
+      if (gifSlot) missingOutput ??= invalidFrameGif();
+      if (numberedMovie) missingOutput ??= incompleteFrameBatch();
       if (remaining.has(item) && localImageMime(buffer)) {
         for (const id of item.nodeIds ?? []) pending.delete(id);
         remaining.delete(item);
@@ -289,6 +306,7 @@ export async function collectComfyOutputBatch(
     if (outputs.length) {
       // The saver numbers files by position. Dropping a failed output would shift later ones.
       if (missingOutput) throw missingOutput;
+      if (batch === saved && (pendingGifs.size || pendingMovies.size)) throw incompleteFrameBatch();
       return selected;
     }
   }

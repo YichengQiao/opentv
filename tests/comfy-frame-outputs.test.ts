@@ -43,41 +43,71 @@ async function fixture(t: TestContext, engine: string) {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
-  test(engine + ' never shifts a second GIF or movie over a failed saved frame output', async t => {
-    const { graph, run, dir } = await fixture(t, engine);
-    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
-    graph({ save: movie('pair'), gif: animation('pair'), extra: animation('pair') });
-    const files = {
-      save: { videos: [{ filename: 'take.mp4' }] },
-      gif: { gifs: [{ filename: 'first.gif' }] },
-      extra: { gifs: [{ filename: 'second.gif' }] },
-    };
-    let failure: Response | undefined = new Response(null, { status: 502 });
-    t.mock.method(globalThis, 'fetch', async (url: string) => {
-      const { pathname, searchParams } = new URL(url);
-      if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
-      if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
-      if (pathname === '/history/job') return Response.json({ job: { outputs: files } });
-      assert.equal(pathname, '/view');
-      const name = searchParams.get('filename');
-      if (name === 'first.gif' && failure) return failure;
-      return new Response(new Uint8Array(name === 'take.mp4' ? VALID_MP4_BUFFER : gif));
-    });
-    const paths = ['take.mp4', 'take-2.gif', 'take-3.gif'].map(name => join(dir, name));
-    const previous = paths.map((_, i) => Buffer.from('previous take ' + i));
-    await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
-    const readTakes = () => Promise.all(paths.map(path => readFile(path)));
-    await assert.rejects(run(), /HTTP 502/);
-    assert.deepEqual(await readTakes(), previous);
-    for (const body of [Buffer.alloc(0), makeValidPng(), gif.subarray(0, -1), Buffer.from([0, 1, 2, 3])]) {
-      failure = new Response(new Uint8Array(body), { headers: { 'content-type': 'image/gif' } });
-      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+  for (const gifFirst of [false, true]) {
+    const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
+    test(engine + ' preserves numbered ' + other + ' companions when a saver or download is missing', async t => {
+      const { graph, run, dir } = await fixture(t, engine);
+      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+      const companion = gifFirst ? movie : animation;
+      graph({ save: gifFirst ? animation('pair') : movie('pair'), one: companion('pair'), two: companion('pair') });
+      const file = (name: string) => ({ files: [{ filename: name }] });
+      const first = file('first.' + other), second = file('second.' + other);
+      let separate = true;
+      let entry: object | undefined = first, failure: Response | undefined;
+      const primary = gifFirst ? gif : VALID_MP4_BUFFER;
+      const a = gifFirst ? VALID_MP4_BUFFER : gif, b = Buffer.from(a);
+      if (gifFirst) b.write('iso2', 8);
+      else b[16] = 0;
+      assert.notDeepEqual(a, b);
+      const views: string[] = [];
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+        if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+        if (pathname === '/history/job') return Response.json({ job: { status: { completed: true },
+          outputs: { save: file('take.' + main), one: entry, two: separate ? second : undefined } } });
+        assert.equal(pathname, '/view');
+        const name = searchParams.get('filename')!;
+        views.push(name);
+        if (name.startsWith('first.') && failure) return failure;
+        return new Response(new Uint8Array(name.startsWith('take.') ? primary : name.startsWith('first.') ? a : b));
+      });
+      const paths = ['take.' + main, 'take-2.' + other, 'take-3.' + other].map(name => join(dir, name));
+      const readTakes = () => Promise.all(paths.map(path => readFile(path)));
+      const save = () => run('take.' + main);
+      await save();
+      const previous = [primary, a, b];
       assert.deepEqual(await readTakes(), previous);
-    }
-    failure = undefined;
-    assert.deepEqual((await run()).outputs.map(file => file.savedPath), paths);
-    assert.deepEqual(await readTakes(), [VALID_MP4_BUFFER, gif, gif]);
-  });
+      for (entry of [undefined, {}, { files: [] }]) {
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readTakes(), previous);
+      }
+      entry = first;
+      failure = new Response(null, { status: 502 });
+      await assert.rejects(save(), /HTTP 502/);
+      assert.deepEqual(await readTakes(), previous);
+      if (!gifFirst) for (const body of [Buffer.alloc(0), makeValidPng(), gif.subarray(0, -1), Buffer.from([0, 1, 2, 3])]) {
+        failure = new Response(new Uint8Array(body), { headers: { 'content-type': 'image/gif' } });
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readTakes(), previous);
+      }
+      failure = undefined;
+      entry = second;
+      views.length = 0;
+      assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
+      assert.deepEqual(views, ['take.' + main, 'second.' + other]);
+      entry = first;
+      assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
+      assert.deepEqual(await readTakes(), previous);
+      // A single saver can also report both files.
+      separate = false;
+      graph({ save: gifFirst ? animation('pair') : movie('pair'), one: companion('pair') });
+      entry = { files: [...first.files, ...second.files] };
+      failure = new Response(null, { status: 502 });
+      await assert.rejects(save(), /HTTP 502/);
+      assert.deepEqual(await readTakes(), previous);
+    });
+  }
 
   test(engine + ' selects only a movie with its own frame inputs and honors a GIF destination', async t => {
     const { graph, check, run, dir, image, lastImage } = await fixture(t, engine);
@@ -132,8 +162,9 @@ for (const engine of ['comfyui', 'freevideo']) {
     assert.deepEqual(gifOnly.outputs.map(o => o.savedPath), [join(dir, 'take.gif')]);
     assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
     tempGif = true;
+    includeStale = true;
     graph({ gif: { class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format: 'image/gif', save_output: false } },
-      good: movie('pair') });
+      good: movie('pair'), stale: movie('pair') });
     await writeFile(join(dir, 'take.gif'), 'previous');
     await run('take.gif');
     assert.deepEqual(await readFile(join(dir, 'take.gif')), gif);
@@ -144,23 +175,24 @@ for (const engine of ['comfyui', 'freevideo']) {
     const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
     const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
     const target = join(dir, 'take.mp4');
-    let gifFirst = false, thumbnail = false;
+    let gifFirst = false, thumbnail = false, filename = 'preview.gif';
     let gifResponse = () => new Response(new Uint8Array(gif));
     const request = t.mock.method(globalThis, 'fetch', async (url: string) => {
       const { pathname, searchParams } = new URL(url);
       if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
       if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
       if (pathname === '/history/job') {
-        const gif = { gifs: [{ filename: 'preview.gif' }] }, save = { images: [{ filename: 'result' }] };
+        const gif = { gifs: [{ filename, format: filename === 'preview' ? 'image/gif' : undefined }] };
+        const save = { images: [{ filename: 'result' }] };
         return Response.json({ job: { outputs: gifFirst ? { gif, save } : { save, gif } } });
       }
       assert.equal(pathname, '/view');
-      if (searchParams.get('filename') === 'preview.gif') {
+      if (searchParams.get('filename') === filename) {
         return gifResponse();
       }
       return new Response(new Uint8Array(thumbnail ? makeValidPng() : VALID_MP4_BUFFER));
     });
-    for (gifFirst of [false, true]) {
+    for (gifFirst of [false, true]) for (filename of ['preview.gif', 'preview']) {
       graph({ save, gif: animation('pair') });
       await check();
       const result = await run();
