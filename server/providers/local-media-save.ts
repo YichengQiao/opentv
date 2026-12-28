@@ -1,4 +1,4 @@
-import { constants, type Stats } from 'node:fs';
+import { constants, type BigIntStats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -27,20 +27,23 @@ export class LocalMediaSaveError extends Error {
 }
 
 const writes = new Map<string, Promise<void>>();
+// Adjacent NTFS file IDs can round to the same Number. Compare the exact
+// device and inode for both path lookups and open handles, including rollback.
+const exact = { bigint: true } as const;
 async function existing(file: string) {
-  return lstat(file).catch(error => {
+  return lstat(file, exact).catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
 }
 
 // A different writer may have replaced the target while we staged the batch.
-function guards(file: string, expected?: Stats) {
+function guards(file: string, expected?: BigIntStats) {
   return { assertLocked: assertActiveLibrary, beforeRename: async () => {
     const current = await existing(file);
     if (current?.dev !== expected?.dev || current?.ino !== expected?.ino ||
         current?.uid !== expected?.uid || current?.gid !== expected?.gid || current?.mode !== expected?.mode ||
-        current?.size !== expected?.size || current?.mtimeMs !== expected?.mtimeMs) {
+        current?.size !== expected?.size || current?.mtimeNs !== expected?.mtimeNs) {
       throw new Error('The file destination changed during the save.');
     }
   } };
@@ -113,10 +116,10 @@ async function readBackup(source: FileHandle, start: number, end: number, visit:
 
 // Keep the original inode and ACL. A delayed write error can first surface
 // on close, so both publication and rollback must await it before succeeding.
-async function withExisting(target: string, expected: Stats, write: (handle: FileHandle) => Promise<void>) {
+async function withExisting(target: string, expected: BigIntStats, write: (handle: FileHandle) => Promise<void>) {
   const handle = await open(target, 'r+');
   try {
-    const opened = await handle.stat();
+    const opened = await handle.stat(exact);
     if (opened.dev !== expected.dev || opened.ino !== expected.ino) throw new Error('The file destination changed.');
     await guards(target, expected).beforeRename();
     assertActiveLibrary();
@@ -126,27 +129,29 @@ async function withExisting(target: string, expected: Stats, write: (handle: Fil
   }
 }
 
-async function updateExisting(file: Destination, previous: Stats, backup: string, undo: Undo[]) {
+async function updateExisting(file: Destination, previous: BigIntStats, backup: string, undo: Undo[]) {
+  const previousSize = Number(previous.size);
+  if (!Number.isSafeInteger(previousSize)) throw new Error('Cannot safely address the previous file.');
   let written = 0;
   let truncated = false;
-  let after: Stats | undefined;
+  let after: BigIntStats | undefined;
   undo.push(async () => {
     if (!written && file.buffer.length) return;
     if (!after) throw new Error('Cannot verify the partially written file.');
     // The post-write stat can already include another writer's append.
-    const size = truncated ? written : Math.max(previous.size, written);
-    if (after.size !== size) throw new Error('The file was edited during the save.');
+    const size = truncated ? written : Math.max(previousSize, written);
+    if (Number(after.size) !== size) throw new Error('The file was edited during the save.');
     const expected = after;
     const source = await open(backup, 'r');
     try {
-      if ((await source.stat()).size !== previous.size) throw new Error('The file backup changed size.');
+      if ((await source.stat(exact)).size !== previous.size) throw new Error('The file backup changed size.');
       await withExisting(file.target, expected, async handle => {
         await checkBytes(handle, file.buffer.subarray(0, written));
         if (!truncated) {
-          await readBackup(source, written, previous.size, (bytes, position) => checkBytes(handle, bytes, position));
+          await readBackup(source, written, previousSize, (bytes, position) => checkBytes(handle, bytes, position));
         }
         // Before truncation, the verified tail is already in place.
-        const restore = truncated ? previous.size : Math.min(previous.size, written);
+        const restore = truncated ? previousSize : Math.min(previousSize, written);
         let current = expected;
         await readBackup(source, 0, restore, async (bytes, position) => {
           // A slow backup read gives other writers time to edit the next range,
@@ -156,20 +161,20 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
           await guards(file.target, current).beforeRename();
           assertActiveLibrary();
           await writeBytes(handle, bytes, position);
-          current = await handle.stat();
-          if (current.size !== Math.max(size, position + bytes.length)) throw new Error('The file changed during rollback.');
+          current = await handle.stat(exact);
+          if (Number(current.size) !== Math.max(size, position + bytes.length)) throw new Error('The file changed during rollback.');
         });
-        if (previous.size < written) {
-          await checkBytes(handle, file.buffer.subarray(previous.size, written), previous.size);
+        if (previousSize < written) {
+          await checkBytes(handle, file.buffer.subarray(previousSize, written), previousSize);
         }
         await guards(file.target, current).beforeRename();
         assertActiveLibrary();
-        await handle.truncate(previous.size);
+        await handle.truncate(previousSize);
         // An earlier chunk may have changed while a later one was being restored.
         // Keep the backup unless the complete destination still matches it.
-        const restored = await handle.stat();
+        const restored = await handle.stat(exact);
         if (restored.size !== previous.size) throw new Error('The restored file changed size.');
-        await readBackup(source, 0, previous.size, (bytes, position) => checkBytes(handle, bytes, position));
+        await readBackup(source, 0, previousSize, (bytes, position) => checkBytes(handle, bytes, position));
         await guards(file.target, restored).beforeRename();
       });
     } finally {
@@ -183,13 +188,13 @@ async function updateExisting(file: Destination, previous: Stats, backup: string
       await handle.truncate(file.buffer.length);
       truncated = true;
     } finally {
-      after = await handle.stat();
+      after = await handle.stat(exact);
     }
     await guards(file.target, after).beforeRename();
   });
 }
 
-function undoNewFile(file: Destination, next: string, staged: Stats) {
+function undoNewFile(file: Destination, next: string, staged: BigIntStats) {
   const check = guards(file.target, staged);
   return renameWithRetry(file.target, next, {
     ...check,
@@ -249,7 +254,7 @@ async function publish(outputs: Destination[]) {
       } else {
         const next = path.join(stage, String(i));
         await writeFile(next, output.buffer, { flag: 'wx' });
-        files.push({ ...output, previous, next, staged: await lstat(next) });
+        files.push({ ...output, previous, next, staged: await lstat(next, exact) });
       }
     }
 
