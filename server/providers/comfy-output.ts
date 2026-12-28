@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
-import { selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
+import { acceptsFrameMovie, selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument } from './local-video-output.ts';
@@ -190,12 +190,21 @@ function isText(buffer: Buffer) {
     || /^(?:[\t\n\r -~\xa0-\xff]\0)+$/.test(prefix) || /^(?:\0[\t\n\r -~\xa0-\xff])+$/.test(prefix);
 }
 
-// The file name or history format says video, whatever the /view response claims to be.
-function declaresVideo({ filename, format }: ComfyHistoryOutputItem) {
-  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : undefined;
-  // ComfyUI also exports animated GIFs as video.
-  return /^(?:video\/|image\/gif$)/.test(mime ?? '') || /\.gif$/i.test(filename)
-    || classifyDroppedFile(filename)?.assetKind === 'video';
+// ComfyUI can list GIFs as video. A declared movie cannot be replaced by a GIF.
+function declaredVideoKind({ filename, format }: ComfyHistoryOutputItem) {
+  const mime = typeof format === 'string' ? format.split(';')[0].trim().toLowerCase() : '';
+  if (classifyDroppedFile(filename)?.assetKind === 'video') return 'movie';
+  if (/\.gif$/i.test(filename) || mime === 'image/gif' || mime === 'video/gif') return 'gif';
+  if (mime.startsWith('video/')) return 'movie';
+}
+
+function declaresVideo(item: ComfyHistoryOutputItem) {
+  return declaredVideoKind(item) !== undefined;
+}
+
+function unlabelledFrame({ filename, format }: ComfyHistoryOutputItem) {
+  const ext = path.extname(filename).toLowerCase();
+  return !ext || (!extraSidecars.has(ext) && !classifyDroppedFile(filename, typeof format === 'string' ? format : undefined));
 }
 
 function incompleteFrameBatch() {
@@ -232,22 +241,19 @@ export async function collectComfyOutputBatch(
     // must all be accounted for, even when they share a single download.
     const pendingGifs = new Set(frameOutputs && frameOutputs.gifSavers.size > 1 ? frameOutputs.gifSavers : []);
     const pendingMovies = new Set(frameOutputs && frameOutputs.movieSavers.size > 1 ? frameOutputs.movieSavers : []);
-    // A single saver can supply several numbered takes, regardless of the destination.
-    const movieSlots = new Set(frameOutputs ? batch.filter(item =>
-      item.nodeIds?.some(id => frameOutputs.movieSavers.has(id) ||
-        (batch === saved && frameOutputs.primary.has(id) && !frameOutputs.gifSavers.has(id))) &&
-      (declaresVideo(item) || !path.extname(item.filename))) : []);
     let companionError: Error | undefined;
     let thumbnails = 0;
     for (const item of batch) {
       attempted++;
+      const { filename } = item;
+      const kind = frameOutputs && declaredVideoKind(item);
       const gifSaver = frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id));
-      const gifSlot = gifSaver && (!path.extname(item.filename) || /\.gif$/i.test(item.filename) ||
-        /^image\/gif\b/i.test(item.format ?? ''));
+      const gifSlot = gifSaver && (kind === 'gif' || (!kind && !path.extname(filename)));
       const companionGif = gifSlot && batch === saved && frameOutputs?.requireMovie &&
         item.nodeIds?.every(id => !frameOutputs.primary.has(id));
-      const numberedMovie = movieSlots.size > 1 && movieSlots.has(item);
-      const { filename } = item;
+      // Secondary exporters and temporary movies take numbered positions too.
+      const movieSlot = frameOutputs && !gifSlot && acceptsFrameMovie(frameOutputs, item.nodeIds) &&
+        (kind === 'movie' || (!kind && unlabelledFrame(item)));
       const checkImageSlot = image && couldBeImage(item);
       let file;
       try {
@@ -260,7 +266,7 @@ export async function collectComfyOutputBatch(
           downloadError ??= error;
           continue;
         }
-        if (gifSaver || numberedMovie) missingOutput ??= error;
+        if (gifSaver || movieSlot) missingOutput ??= error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
         if (checkImageSlot) missingOutput ??= error;
@@ -271,6 +277,7 @@ export async function collectComfyOutputBatch(
       const failedClip = !image && isText(buffer) && (declaresVideo(item) || /^video\//i.test(header?.trim() ?? ''));
       const mimeType = matchingComfyMime(buffer, header, filename, image);
       if (mimeType && !failedClip) {
+        if (movieSlot && kind === 'movie' && mimeType === 'image/gif') throw incompleteFrameBatch();
         // A GIF saver can return bad bytes even with a video content type.
         if (frameOutputs && (gifSlot || mimeType === 'image/gif') &&
             (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
@@ -293,8 +300,8 @@ export async function collectComfyOutputBatch(
       // An empty response or a still in a saved GIF slot must not renumber the next animation.
       if (gifSlot) missingOutput ??= invalidFrameGif();
       const still = frameOutputs && localImageMime(buffer);
-      if (still && !declaresVideo(item)) thumbnails++;
-      else if (numberedMovie) missingOutput ??= incompleteFrameBatch();
+      if (still && !kind) thumbnails++;
+      else if (movieSlot) missingOutput ??= incompleteFrameBatch();
       if (remaining.has(item) && still) {
         for (const id of item.nodeIds ?? []) pending.delete(id);
         remaining.delete(item);

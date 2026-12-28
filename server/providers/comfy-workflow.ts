@@ -301,8 +301,13 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
   return candidates;
 }
 
-// The download collector can skip a failed transfer. Match by history node,
-// never by the surviving file's position in the result array.
+// Use the same eligibility for failed transfers and successfully downloaded movies.
+// A preview alias cannot rescue a stale movie. Another checked saver can.
+export function acceptsFrameMovie({ checked }: FrameOutputs, nodeIds: string[] = []) {
+  const known = nodeIds.filter(id => checked.has(id));
+  return !known.length || known.some(id => checked.get(id));
+}
+
 export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
   sources: Map<string, string[]>, preferGif: boolean, thumbnailsConfirmed: boolean, attempted: number) {
   const { checked, primary, requireMovie } = selection;
@@ -310,12 +315,7 @@ export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], se
   // infer identity from a single survivor of a multi-output download.
   const single = checked.size === 1 && attempted === 1 ? [...primary] : undefined;
   const ids = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? [];
-  // A preview alias cannot rescue a stale movie. Another checked saver can.
-  const files = outputs.filter(file => {
-    if (file.mimeType === 'image/gif') return true;
-    const known = ids(file).filter(id => checked.has(id));
-    return !known.length || known.some(id => checked.get(id));
-  });
+  const files = outputs.filter(file => file.mimeType === 'image/gif' || acceptsFrameMovie(selection, ids(file)));
   let index = files.findIndex(file => {
     if (!ids(file).some(id => primary.has(id))) return false;
     if (preferGif) return file.mimeType === 'image/gif';
