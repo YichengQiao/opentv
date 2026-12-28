@@ -432,6 +432,7 @@ test('environment-only image channels retain their mask binding across discovery
   t.after(() => rm(root, { recursive: true, force: true }));
   const env = t.mock.property(process, 'env');
   env.env = { HOME: root, USERPROFILE: root, PATH: env.env.PATH, NODE_TEST_CONTEXT: env.env.NODE_TEST_CONTEXT,
+    TEMP: root, TMP: root, TMPDIR: root,
     OPENTV_HOME: root, OPENAI_API_KEY: 'fixture', OPENROUTER_API_KEY: 'fixture',
     OPENAI_COMPATIBLE_BASE_URL: baseUrl, OPENAI_COMPATIBLE_API_KEY: 'fixture' };
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
