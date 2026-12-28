@@ -299,6 +299,54 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
+  it(engine + ' rejects cancellation and missing-route responses before saving any take', async t => {
+    const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+    const aborted = 'This operation was aborted', timeout = 'The operation was aborted due to timeout';
+    for (const slot of [0, 1]) {
+      const original = files[slot];
+      for (const failure of [
+        aborted, 'The operation was aborted', timeout, 'AbortError: ' + aborted, 'TimeoutError: ' + timeout,
+        '404 - File or directory not found.', 'Cannot GET /view', 'Cannot GET /view?filename=take.mp4',
+        'AbortError [ABORT_ERR]: The operation was aborted', { cause: aborted },
+        { message: aborted }, { detail: timeout }, { cause: { message: timeout } }, { cause: { name: 'AbortError' } },
+        { message: 'fetch interrupted', cause: { name: 'TimeoutError', message: timeout } },
+      ]) {
+        await reset();
+        const plain = typeof failure === 'string';
+        const text = plain ? failure : JSON.stringify(failure);
+        files[slot] = { filename: 'render', clip: Buffer.from(text), header: plain ? 'text/plain' : 'application/json' };
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, text);
+        assert.deepEqual(await read(), previous);
+        files[slot] = original;
+        await save();
+        assert.deepEqual(await read(), clips);
+      }
+    }
+  });
+
+  it(engine + ' accepts individual FFprobe stream fields only outside video slots', async t => {
+    const { files, clips, save, read, reset } = await videoBatch(t, engine);
+    const { ffprobe } = await resolveMediaBinaries();
+    assert.ok(ffprobe);
+    const fields = ['codec_long_name', 'profile', 'codec_type', 'codec_tag_string', 'codec_tag',
+      'chroma_location', 'field_order', 'id', 'time_base'];
+    const metadata = execFileSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
+      'stream=' + fields.join(','), '-of', 'json', 'pipe:0'], { input: clips[1], encoding: 'utf8' });
+    const [stream] = JSON.parse(metadata).streams;
+    await reset();
+    for (const filename of fields) {
+      assert.equal(typeof stream[filename], 'string', filename);
+      files[1] = { filename, clip: Buffer.from(stream[filename]), header: 'application/octet-stream' };
+      const result = await save();
+      assert.equal(result.outputs.length, 2);
+      const saved = await read();
+      assert.deepEqual(saved.slice(0, 2), [clips[0], clips[2]]);
+      files[1].format = 'video/mp4';
+      await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, filename);
+      assert.deepEqual(await read(), saved);
+    }
+  });
+
   it(engine + ' preserves every take on missing file responses before an ordered retry', async t => {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     for (const status of [200, 206]) {
@@ -435,6 +483,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['sample_aspect_ratio', 'N/A'], ['display_aspect_ratio', 'N/A'],
       ['sample_aspect_ratio', '0:1'], ['display_aspect_ratio', '0:1'],
       ['avg_frame_rate', '0/0'], ['r_frame_rate', '0/0'],
+      ['prompt', 'Cannot GET /view on a sign'], ['prompt', '404 - File or directory not found on a sign'],
+      ['prompt', 'This operation was aborted in the story'], ['prompt', 'TimeoutError: a title on a screen'],
+      ['prompt', 'The operation was aborted due to timeout on the display'],
       ['prompt', '404 - File not found on a poster'], ['prompt', '500 - Internal server error on a sign'],
       ['prompt', '404 - Not Found on a shop window'], ['prompt', '{"code":"ENOENT","prompt":"Render this label"}'],
       ['prompt', '{"code":"EDIT","syscall":"read"}'], ['prompt', '{"code":"SCENE","path":"take.mp4"}'], ['prompt', '{"cause":{"code":"EACCES","label":"caption"}}'],
@@ -478,6 +529,9 @@ for (const engine of ['comfyui', 'freevideo']) {
       ['model', 'Connection refused'], ['model_name', 'Request canceled'], ['model', 'Connection reset by peer'],
       ['model', 'Request timed out'], ['model', 'connection_refused'], ['model', 'request-cancelled'],
       ['model', 'socket hang up'], ['model', 'Wan 2.1 (14B Error)'], ['model', 'Wan 2.1 (fetch failed)'],
+      ['codec_long_name', 'File or directory not found'], ['profile', 'Missing'], ['profile', 'High (error)'],
+      ['codec_type', 'camera'], ['codec_tag_string', 'fail'], ['codec_tag_string', 'error'], ['codec_tag', '0xZZZZZZZZ'],
+      ['chroma_location', 'missing'], ['field_order', 'failed'], ['time_base', '1/0'], ['id', '0x9 failed'],
       ['pix_fmt', 'gray99le'], ['codec_name', 'ECONNREFUSED'], ['codec_name', 'UND_ERR_SOCKET'],
       ['codec_name', 'terminated'], ['avg_frame_rate', '24/0'], ['r_frame_rate', '24/1 failed'],
       ['sample_aspect_ratio', '1:0'], ['display_aspect_ratio', '16:9 (Error)'],

@@ -14,8 +14,8 @@ const fileErrorCodes = new Set([
   'EMFILE', 'ENFILE', 'ENAMETOOLONG', 'EBUSY', 'EINVAL', 'EFBIG', 'EDQUOT', 'ECANCELED', 'ESTALE',
 ]);
 
-export function isSerializedTransferFailure(error: { code?: unknown; syscall?: unknown; path?: unknown } | null | undefined) {
-  if (isTransferCode(error?.code)) return true;
+export function isSerializedTransferFailure(error: { name?: unknown; code?: unknown; syscall?: unknown; path?: unknown } | null | undefined) {
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError' || isTransferCode(error?.code)) return true;
   if (typeof error?.code !== 'string' || !fileErrorCodes.has(error.code)) return false;
   return typeof error.path === 'string' || typeof error.syscall === 'string';
 }
@@ -24,6 +24,11 @@ export function isSerializedTransferFailure(error: { code?: unknown; syscall?: u
 // prefix before splitting on colons, then match short transport errors in full.
 export function isTransferFailure(line: string) {
   const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror):\s*/i, '');
+  // Node can serialize just the DOMException message, with no name or code.
+  // Match the complete line so a prompt can still quote it in a sentence.
+  const reason = message.replace(/^(?:AbortError|TimeoutError)(?: \[ABORT_ERR\])?:\s*/i, '');
+  if (/^(?:this|the) operation (?:was aborted(?: due to timeout)?|timed out)$/i.test(reason)) return true;
+  if (/^(?:AbortError|TimeoutError)$/i.test(message)) return true;
   if (/^(?:client|server) error\s+(['"])[45]\d\d\b.*\1\s+for url\b/i.test(message)) return true;
   if (/^[45]\d\d,\s*message\s*=.*,\s*url\s*=/i.test(message)) return true;
   // Node includes the remote endpoint and sometimes the local bind address.

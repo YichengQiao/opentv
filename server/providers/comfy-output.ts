@@ -3,6 +3,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
+import { isStreamField } from './comfy-stream-fields.ts';
 import { isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
@@ -320,7 +321,9 @@ function isMetadata(value: unknown) {
     // A custom node may export a code as data. An HTTP code with an error message is a failed response.
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), true))) return false;
-    return [entry?.message, entry?.detail].every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
+    const cause = entry?.cause;
+    return [entry?.message, entry?.detail, typeof cause === 'string' ? cause : cause?.message]
+      .every(field => typeof field !== 'string' || !isFailureHeading(field.trim()));
   });
 }
 
@@ -356,6 +359,7 @@ function isFailureHeading(text: string, statusField = false) {
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
   const line = text.replace(/^(["'])(.*)\1$/, '$2').trim();
   if (isTransferFailure(line) || isDownloadFailure(line)) return true;
+  if (/^cannot get \/\S*$/i.test(line)) return true;
   text = line.replace(/^["']+|["'.!?]+$/g, '').trim();
   // Python and Node prefix the same file error differently. Inspect the
   // diagnostic before splitting on the colon that introduces the path.
@@ -372,7 +376,7 @@ function isFailureHeading(text: string, statusField = false) {
   if (/^traceback \(most recent call last\)$/.test(reason)) return true;
   if (/^upstream connect(?:ion)? (?:error|failed|failure|refused|timeout)\b/.test(reason)) return true;
   if (/^(?:the )?requested url(?: \/\S*)? (?:was )?not found(?: on (?:this|the) server)?(?:\.|$)/.test(reason)) return true;
-  if (reason === 'missing url') return true;
+  if (reason === 'missing url' || reason === 'file or directory not found') return true;
   if (/^(?:page not found|no healthy upstream|service temporarily unavailable|no such file or directory|filenotfounderror)$/.test(reason)) return true;
   if (/^(?:permission denied|failed to fetch)(?:[.!]|\s+[-\u2013\u2014]\s+.*)?$/.test(reason)) return true;
   if (message !== reason) {
@@ -583,6 +587,7 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
     if (generic && !json) {
+      if (isStreamField(name, text)) return !isFailureHeading(text, true);
       if (isDisplaySetting(name, text)) return true;
       if (/^(?:fps|frame[ _-]?rate)$/.test(name) && /^\d+(?:\.\d+|\/[1-9]\d*)?(?:\s*fps)?$/i.test(text)) return true;
       if (/^duration(?:[ _-]?(?:ms|seconds?))?$/.test(name)) {
