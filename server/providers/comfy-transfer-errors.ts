@@ -3,7 +3,7 @@
 export function isTransferCode(value: unknown) {
   if (typeof value !== 'string') return false;
   const code = value.trim();
-  return /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNABORTED|ABORT_ERR)$/i.test(code)
+  return /^(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EPIPE|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNABORTED|ABORT_ERR|ERR_CANCELED)$/i.test(code)
     || /^(?:UND_ERR_[A-Z0-9_]+|ERR_STREAM_PREMATURE_CLOSE|ERR_HTTP_CONTENT_LENGTH_MISMATCH)$/i.test(code);
 }
 
@@ -15,7 +15,8 @@ const fileErrorCodes = new Set([
 ]);
 
 export function isSerializedTransferFailure(error: { name?: unknown; code?: unknown; syscall?: unknown; path?: unknown } | null | undefined) {
-  if (error?.name === 'AbortError' || error?.name === 'TimeoutError' || isTransferCode(error?.code)) return true;
+  if (error?.name === 'AbortError' || error?.name === 'TimeoutError' || error?.name === 'CanceledError') return true;
+  if (isTransferCode(error?.code)) return true;
   if (typeof error?.code !== 'string' || !fileErrorCodes.has(error.code)) return false;
   return typeof error.path === 'string' || typeof error.syscall === 'string';
 }

@@ -3,7 +3,7 @@ import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
-import { isStreamField } from './comfy-stream-fields.ts';
+import { isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
 import { isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
@@ -324,9 +324,9 @@ function isMetadata(value: unknown, depth = 0): boolean {
     if (entry?.message || entry?.detail) statuses.push(entry.code);
     if (statuses.some(status => status != null && isFailureHeading(String(status).trim(), true))) return false;
     // Follow diagnostic fields only. Prompt settings can contain unrelated status codes.
-    return [entry?.message, entry?.detail, entry?.cause].every(field => {
+    return [entry?.message, entry?.detail, entry?.cause, entry?.response].every(field => {
       if (typeof field === 'string') return !isFailureHeading(field.trim());
-      return field === null || typeof field !== 'object' || isMetadata(field, depth + 1);
+      return field === undefined || isMetadata(field, depth + 1);
     });
   });
 }
@@ -590,6 +590,10 @@ function isDocumentSidecar(buffer: Buffer, header: string | null, item: ComfyHis
     }
     if (structured === 'lines') return text.split(/\r?\n/).every(line => !line.trim() || isMetadata(JSON.parse(line)));
     const name = item.filename.replace(/\.(?:json|txt)$/i, '').toLowerCase();
+    if ((generic && !json) || plain) {
+      const numeric = isStreamNumber(name, text);
+      if (numeric !== undefined) return numeric;
+    }
     if (generic && !json) {
       if (isStreamField(name, text)) return !isFailureHeading(text, true);
       if (isDisplaySetting(name, text)) return true;

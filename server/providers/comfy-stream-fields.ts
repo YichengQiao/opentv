@@ -22,8 +22,32 @@ const colorPrimaries = new Set([
   'smpte428', 'smpte431', 'smpte432', 'jedec-p22', 'ebu3213',
 ]);
 
+const channelLayouts = new Set(`
+  unknown mono stereo 2.1 3.0 3.0(back) 4.0 quad quad(side) 3.1 5.0 5.0(side) 4.1 5.1 5.1(side)
+  6.0 6.0(front) 3.1.2 hexagonal 6.1 6.1(back) 6.1(front) 7.0 7.0(front) 7.1 7.1(wide)
+  7.1(wide-side) 5.1.2 octagonal cube 5.1.4 7.1.2 7.1.4 hexadecagonal downmix 22.2
+`.trim().split(/\s+/));
+
+// A frame count of 500 is not an HTTP status. Only interpret numeric exports
+// here so that N/A and formatted durations still reach their own validators.
+export function isStreamNumber(name: string, value: string): boolean | undefined {
+  if (!/^[+-]?[\d.][\d.eE+-]*$/.test(value)) return;
+  const finite = Number.isFinite(Number(value));
+  switch (name) {
+    case 'start_pts': return /^-?\d+$/.test(value) && finite;
+    case 'start_time': return /^-?\d+(?:\.\d+)?$/.test(value) && finite;
+    case 'duration': return /^\d+(?:\.\d+)?$/.test(value) && finite;
+    case 'duration_ts': case 'bit_rate': case 'max_bit_rate': case 'bits_per_raw_sample':
+    case 'nb_frames': case 'nb_read_frames': case 'nb_read_packets':
+    case 'sample_rate': case 'channels': case 'bits_per_sample':
+      return /^\d+$/.test(value) && finite;
+  }
+}
+
 export function isStreamField(name: string, value: string) {
   switch (name) {
+    case 'sample_fmt': return /^(?:u8|s16|s32|s64|flt|dbl)p?$/.test(value);
+    case 'channel_layout': return channelLayouts.has(value);
     case 'codec_long_name':
       return codecDescriptions.has(value) || /^PCM (?:un)?signed (?:8|16|24|32|64)-bit (?:little|big)-endian$/.test(value);
     case 'profile':
