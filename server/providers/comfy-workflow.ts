@@ -310,24 +310,24 @@ export function acceptsFrameMovie({ checked }: FrameOutputs, nodeIds: string[] =
   return !known.length || known.some(id => checked.get(id));
 }
 
-export function selectFrameOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs,
-  sources: Map<string, string[]>, preferGif: boolean, thumbnailsConfirmed: boolean, attempted: number) {
-  const { checked, primary, requireMovie } = selection;
+export function selectVideoOutputs(outputs: LocalGenerationResult['outputs'], selection: FrameOutputs | undefined,
+  sources: Map<string, string[]>, preferGif: boolean | undefined, thumbnailsConfirmed: boolean, attempted: number) {
   // Some adapters return one result under a synthetic history key. Never
   // infer identity from a single survivor of a multi-output download.
-  const single = checked.size === 1 && attempted === 1 ? [...primary] : undefined;
+  const single = selection?.checked.size === 1 && attempted === 1 ? [...selection.primary] : undefined;
   const ids = (output: typeof outputs[number]) => single ?? sources.get(output.sourceUrl ?? '') ?? [];
-  const files = outputs.filter(file => file.mimeType === 'image/gif' || acceptsFrameMovie(selection, ids(file)));
+  const files = selection
+    ? outputs.filter(file => file.mimeType === 'image/gif' || acceptsFrameMovie(selection, ids(file))) : outputs;
   let index = files.findIndex(file => {
-    if (!ids(file).some(id => primary.has(id))) return false;
+    if (selection && !ids(file).some(id => selection.primary.has(id))) return false;
     if (preferGif) return file.mimeType === 'image/gif';
-    return !requireMovie || file.mimeType.startsWith('video/');
+    return (preferGif === undefined && !selection?.requireMovie) || file.mimeType.startsWith('video/');
   });
-  if (index < 0 && thumbnailsConfirmed && selection.fallbackGifs) {
+  if (index < 0 && thumbnailsConfirmed && selection?.fallbackGifs) {
     const gifs = selection.fallbackGifs;
     index = files.findIndex(file => file.mimeType === 'image/gif' && ids(file).some(id => gifs.has(id)));
   }
-  if (index < 0) throw Object.assign(new Error('Local generation completed without a matching frame output'), {
+  if (index < 0) throw Object.assign(new Error('Local generation completed without a matching video output'), {
     code: 'LOCAL_OUTPUT_INVALID',
   });
   return [files[index], ...files.slice(0, index), ...files.slice(index + 1)];

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import errors from '../../shared/local-image-errors.json' with { type: 'json' };
-import { acceptsFrameMovie, selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
+import { acceptsFrameMovie, selectVideoOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import { isVideoErrorDocument, validateVideo } from './local-video-output.ts';
@@ -243,10 +243,10 @@ export async function collectComfyOutputBatch(
     if (batch === previews && (pending.size || remaining.size)) break;
     const outputs = [];
     let missingOutput: Error | undefined;
-    // A completed history can omit a saver entirely. Multiple savers of one kind
-    // must all be accounted for, even when they share a single download.
-    const pendingGifs = new Set(frameOutputs && frameOutputs.gifSavers.size > 1 ? frameOutputs.gifSavers : []);
+    // A custom exporter can supply the next GIF even if the only dedicated saver disappears.
+    const pendingGifs = new Set(frameOutputs?.gifSavers);
     const pendingMovies = new Set(frameOutputs && frameOutputs.movieSavers.size > 1 ? frameOutputs.movieSavers : []);
+    let leadingEmptyMovie = false;
     let companionError: Error | undefined;
     let thumbnails = 0;
     for (const item of batch) {
@@ -258,8 +258,9 @@ export async function collectComfyOutputBatch(
       const gifSlot = kind === 'gif' || (gifSaver && !kind && !path.extname(filename));
       const companionGif = gifSlot && batch === saved && !preferGif && saved.length > 1;
       // Secondary exporters and temporary movies take numbered positions too.
-      const movieSlot = frameOutputs && !gifSlot && acceptsFrameMovie(frameOutputs, item.nodeIds) &&
-        (kind === 'movie' || (!kind && unlabelledFrame(item)));
+      const movieSlot = frameOutputs
+        ? !gifSlot && acceptsFrameMovie(frameOutputs, item.nodeIds) && (kind === 'movie' || (!kind && unlabelledFrame(item)))
+        : preferGif !== undefined && kind === 'movie';
       const checkImageSlot = image && couldBeImage(item);
       let file;
       try {
@@ -317,7 +318,11 @@ export async function collectComfyOutputBatch(
         thumbnails++;
         // A generic saver can be a thumbnail, but an absent one cannot be assumed to be one.
         for (const id of item.nodeIds ?? []) if (frameOutputs?.genericSavers.has(id)) pendingMovies.delete(id);
-      } else if (movieSlot) missingOutput ??= incompleteFrameBatch();
+      } else if (movieSlot) {
+        // Text workflows can emit an empty placeholder before a movie-only batch.
+        if (!frameOutputs && !outputs.length && !buffer.length) leadingEmptyMovie = true;
+        else missingOutput ??= incompleteFrameBatch();
+      }
       if (remaining.has(item) && still) {
         for (const id of item.nodeIds ?? []) pending.delete(id);
         remaining.delete(item);
@@ -335,19 +340,24 @@ export async function collectComfyOutputBatch(
       if (failedClip) missingOutput ??= error;
     }
     const confirmed = !!confirmThumbnails?.size && !pending.size && !remaining.size;
-    const selected = outputs.length && frameOutputs
-      ? selectFrameOutputs(outputs, frameOutputs, sources, !!preferGif, confirmed, attempted) : outputs;
     if (outputs.length) {
+      const checkVideo = !image && (frameOutputs || preferGif !== undefined);
+      const selected = checkVideo
+        ? selectVideoOutputs(outputs, frameOutputs, sources, preferGif, confirmed, attempted) : outputs;
       // The saver numbers files by position. Dropping a failed output would shift later ones.
       if (missingOutput) throw missingOutput;
+      if (leadingEmptyMovie && outputs.some(file => file.mimeType === 'image/gif')) throw incompleteFrameBatch();
+      const loneMovie = selected.length === 1 && selected[0].mimeType.startsWith('video/');
       // Only a lone GIF beside one verified movie can fail without shifting later takes.
       // Wait for all downloads so a thumbnail counts the same in either history order.
-      if (companionError && (saved.length - thumbnails !== 2 || !selected[0].mimeType.startsWith('video/'))) {
+      if (companionError && (saved.length - thumbnails !== 2 || !loneMovie)) {
         throw companionError;
       }
-      if (batch === saved && (pendingGifs.size || pendingMovies.size)) throw incompleteFrameBatch();
+      const missingGif = batch === saved && pendingGifs.size > 0;
+      if (missingGif && (!loneMovie || frameOutputs?.gifSavers.size !== 1)) throw incompleteFrameBatch();
+      if (batch === saved && pendingMovies.size) throw incompleteFrameBatch();
       // A MIME label or an ftyp prefix cannot establish that a numbered take is playable.
-      if ((frameOutputs || preferGif !== undefined) && (selected.length > 1 || companionError)) {
+      if (checkVideo && (preferGif === false || selected.length > 1 || companionError || missingGif)) {
         for (const file of selected) if (file.mimeType.startsWith('video/')) await validateVideo(file.buffer, signal);
       }
       return selected;
