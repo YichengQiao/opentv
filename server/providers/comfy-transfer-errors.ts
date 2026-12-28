@@ -47,14 +47,21 @@ function isDownloadFailure(line: string) {
   return /^(?:(?:video |image |media )?file|video|image|clip|frame|media|output|resource|url|<path>)$/.test(resource);
 }
 
+// Details that only indicate a failure when attached to an HTTP error.
+// Keep the match narrow so titles like "Missing the last train" remain prose.
+export function isHttpErrorDetail(detail: string) {
+  return /^(?:missing(?: (?:file|clip|output|video|resource))?|expired|unavailable|denied)$/i.test(detail)
+    || /^(?:retry[- ]after\b|request[- ]id[:=]|https?:\/\/|\/)/i.test(detail);
+}
+
 // HTTP clients can include a URL in the diagnostic. Check the structured
 // prefix before splitting on colons, then match short transport errors in full.
 export function isTransferFailure(line: string) {
   if (isDownloadFailure(line)) return true;
-  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror|axioserror|cancelederror):\s*/i, '');
+  const message = line.replace(/^(?:typeerror|fetcherror|error|httpstatuserror|clientresponseerror|axioserror|cancelederror|socketerror):\s*/i, '');
   if (/^(?:request |response )?stream (?:has been |was )?aborted$/i.test(message)) return true;
   if (/^(?:AxiosError|CanceledError):\s*cancell?ed$/i.test(line)) return true;
-  if (/^timeout of \d+ms exceeded$/i.test(message)) return true;
+  if (/^(?:timeout of \d+ms|maxContentLength size of \d+) exceeded$/i.test(message)) return true;
   if (/^request failed with status code [45]\d\d$/i.test(message)) return true;
   // Node can serialize just the DOMException message, with no name or code.
   // Match the complete line so a prompt can still quote it in a sentence.

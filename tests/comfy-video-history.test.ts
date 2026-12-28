@@ -424,6 +424,29 @@ for (const engine of ['comfyui', 'freevideo']) {
     }
   });
 
+  for (const message of ['AxiosError: maxContentLength size of 32 exceeded',
+    'maxContentLength size of 512 exceeded', 'SocketError: other side closed']) {
+    it(engine + ' preserves numbered clips and retries after ' + message, async t => {
+      const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
+      for (const status of [200, 206]) {
+        for (const file of files) Object.assign(file, { status, complete: true });
+        for (const slot of [0, 1]) {
+          const original = files[slot];
+          for (const [text, header] of [[message, 'text/plain'], [JSON.stringify(message), 'application/json'],
+            [JSON.stringify({ detail: message }), 'application/octet-stream']]) {
+            await reset();
+            files[slot] = { filename: 'render', clip: Buffer.from(text), header, status, complete: true };
+            await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' }, text);
+            assert.deepEqual(await read(), previous);
+            files[slot] = original;
+            await save();
+            assert.deepEqual(await read(), clips);
+          }
+        }
+      }
+    });
+  }
+
   it(engine + ' preserves all takes on serialized transfer errors before an ordered retry', async t => {
     const { files, clips, save, previous, read, reset } = await videoBatch(t, engine);
     for (const status of [200, 206]) {
@@ -501,7 +524,10 @@ for (const engine of ['comfyui', 'freevideo']) {
     const prompts = ['...', 'Not Found on a billboard', 'Access denied on a neon sign',
       'CanceledError: canceled on a monitor', 'AxiosError: stream has been aborted on a sign',
       'AxiosError: timeout of 1000ms exceeded on a placard', 'HTTP 404 on a billboard',
-      'HTTP 404 Not Found on a poster', 'HTTP 500 error on a monitor'];
+      'HTTP 404 Not Found on a poster', 'HTTP 500 error on a monitor',
+      'HTTP 404 Not Found — a short film', 'HTTP 503 Service Unavailable – last train home',
+      'HTTP 404 Not Found — Missing the last train', 'HTTP 403 Forbidden - 失落的城市', 'HTTP 500 Internal Server Error — a story in two parts',
+      'AxiosError: maxContentLength size of 32 exceeded on a monitor', 'SocketError: other side closed on a sign'];
     for (const [filename, value, header] of [
       ...prompts.flatMap(text => [['prompt', text, 'text/plain'], ['prompt', text, 'application/octet-stream'],
         ['prompt', JSON.stringify(text), 'application/json'], ['negative_prompt', JSON.stringify(text), 'application/octet-stream'],
@@ -536,7 +562,11 @@ for (const engine of ['comfyui', 'freevideo']) {
     await reset();
     for (const text of ['HTTP 404', 'HTTP 404 Not Found', 'HTTP 500 error', 'HTTP 502: failed',
       'HTTP 404 - File not found', 'HTTP 404 Not Found on this server.', 'HTTP/1.1 503 Service Unavailable',
-      'HTTP 500 Internal Server Error (expired)']) {
+      'HTTP 500 Internal Server Error (expired)', 'HTTP 404 Not Found - file missing',
+      'HTTP 404 Not Found — missing clip', 'HTTP 403 Forbidden – access denied',
+      'HTTP 404 Not Found — /clips/take.mp4', 'HTTP 403 Forbidden - expired',
+      'HTTP 503 Service Unavailable - retry after 60 seconds', 'HTTP 502 Bad Gateway — SocketError: other side closed',
+      'HTTP 500 Internal Server Error — AxiosError: maxContentLength size of 32 exceeded']) {
       for (const [filename, value, header] of [['prompt', text, 'text/plain'], ['prompt.txt', text, 'text/plain'],
         ['prompt', JSON.stringify(text), 'application/json'], ['prompt.json', JSON.stringify(text), 'application/json'],
         ['prompt', JSON.stringify({ message: text }), 'application/json']]) {

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { hasMediaExtension, isMediaContent } from './local-media-format.ts';
 import { isJsonStreamNumber, isStreamCount, isStreamField, isStreamNumber } from './comfy-stream-fields.ts';
-import { isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
+import { isHttpErrorDetail, isSerializedTransferFailure, isTransferCode, isTransferFailure } from './comfy-transfer-errors.ts';
 import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import { detectOggContainer, hasValidAiffHeader, runFfprobe } from '../media/validate-media.ts';
 import { remakeFormats, resolveMediaBinaries } from '../media/ffmpeg.ts';
@@ -333,7 +333,7 @@ function isMetadata(value: unknown, depth = 0): boolean {
 
 // Proxies can send an error as HTTP 200. Check the whole heading before
 // treating a status number or the word "Error" at the start of a prompt as a failure.
-function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 'output') {
+function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 'output'): boolean {
   // Proxies may quote a reason phrase or append punctuation. Interpret the
   // same response consistently in plain text, messages and status fields.
   text = stripVTControlCharacters(text.split(/[\r\n]/, 1)[0]).trim().replace(/[.!?]+$/, '');
@@ -352,6 +352,13 @@ function isFailureHeading(text: string, field: 'status' | 'prompt' | 'output' = 
   if (field === 'status' && /^(?:(?:fail(?:ed|ure)?|error|cancelled|canceled|timeout|timed out|aborted)$|[45]\d\d\b)/i.test(text)) return true;
   // Bare dimensions such as 480 and 512 are valid settings. Keep explicit HTTP and error headings below.
   if (/^[45]\d\d$/.test(text)) return Object.hasOwn(STATUS_CODES, text);
+  // In a named prompt a dash can introduce a subtitle. Check its full text
+  // before splitting on colons so nested transport errors remain visible.
+  const title = field === 'prompt' && /^[45]\d\d\s+(\S.*?)\s[-\u2013\u2014]\s(.+)$/.exec(text);
+  if (title && httpErrors.has(title[1].trim().toLowerCase())) {
+    const detail = title[2].trim();
+    return isHttpErrorDetail(detail) || isFailureHeading(detail, 'status');
+  }
   const heading = text.split(':', 1)[0].trim().toLowerCase();
   const message = heading.replace(/^error\s+/, '');
   const separated = /^[45]\d\d\s*[-\u2013\u2014]\s*/.exec(message);
