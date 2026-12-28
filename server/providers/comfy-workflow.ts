@@ -71,8 +71,8 @@ export async function prepareComfyVideoWorkflow(
     const hasGap = slots.some((_, i) => !names.has('REF_IMAGE_' + (i + 1)));
     if (slots.length !== referenceCount || hasGap) {
       // One image request can return multiple files. A planned shortfall can still resolve at dispatch.
-      const blocked = hasGap || referenceCount > slots.length;
-      throw new NodeValidationError(validationMessage('video_ref_slot_limit', 'en-US'), blocked ? 'video_ref_slot_limit' : undefined);
+      const code = hasGap || referenceCount > slots.length ? 'video_ref_slot_limit' : 'video_ref_unfilled_slots';
+      throw new NodeValidationError(validationMessage(code, 'en-US'), code);
     }
   }
   // Keep the checked graph in memory until the server assigns the upload names.

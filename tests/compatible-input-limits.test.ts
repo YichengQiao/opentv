@@ -296,6 +296,24 @@ for (const engine of ['comfyui', 'freevideo'] as const) {
     });
   }
 
+  test(`${engine} explains unfilled custom slots without discarding a possible multi-image response`, async t => {
+    customVideoSlots(t, 1, 2);
+    const { calls, image, video, run } = await frameWorkflow(t, 4, engine);
+    await video(await image('Sheet', 1), 'reference-to-video');
+    await assert.rejects(run(true), error => {
+      assert.deepEqual(operationFailure(error), { status: 400, code: 'node_validation_error', reason: 'video_ref_unfilled_slots' });
+      const message = mutationMessage(error, 'check_state', false);
+      assert.match(message, /more slots than reference images.*REF_IMAGE_1/);
+      assert.match(message, /补充参考图/);
+      assert.equal(localDiagnostics(engine, error, true).local_failure_source, 'input');
+      return true;
+    });
+    assert.deepEqual(calls, []);
+    const { job } = await run(false);
+    assert.deepEqual(calls, ['Sheet']);
+    assert.match(job.error ?? '', /more slots than reference images/);
+  });
+
   test(`${engine} can fill two custom slots from a single image request`, async t => {
     customVideoSlots(t, 1, 2);
     const { adapter, image, video, references, run } = await frameWorkflow(t, 4, engine);
