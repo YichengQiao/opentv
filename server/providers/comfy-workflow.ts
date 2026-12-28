@@ -150,6 +150,7 @@ type FrameOutputs = {
   requireMovie: boolean;
   gifSavers: ReadonlySet<string>;
   movieSavers: ReadonlySet<string>;
+  genericSavers: ReadonlySet<string>;
   confirmThumbnails?: Set<string>;
   fallbackGifs?: Set<string>;
 };
@@ -252,8 +253,9 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     const requireMovie = kind === 'movie' || kind === 'custom' || kind === 'temporaryMovie' ||
       (kind === 'generic' && groups.size > 1);
     const gifSavers = new Set(groups.get('gif')?.keys());
-    const movieSavers = new Set([...valid('movie'), ...valid('custom')]);
-    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers };
+    const genericSavers = new Set(valid('generic'));
+    const movieSavers = new Set([...valid('movie'), ...valid('custom'), ...genericSavers]);
+    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);

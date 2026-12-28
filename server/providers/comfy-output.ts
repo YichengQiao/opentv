@@ -5,7 +5,7 @@ import errors from '../../shared/local-image-errors.json' with { type: 'json' };
 import { acceptsFrameMovie, selectFrameOutputs, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
-import { isVideoErrorDocument } from './local-video-output.ts';
+import { isVideoErrorDocument, validateVideo } from './local-video-output.ts';
 import { invalidLocalImage, localOutputImageMime } from './local-image-output.ts';
 
 // Both validation details and execution tracebacks can contain inputs. The canvas saves this message.
@@ -252,11 +252,11 @@ export async function collectComfyOutputBatch(
     for (const item of batch) {
       attempted++;
       const { filename } = item;
-      const kind = frameOutputs && declaredVideoKind(item);
+      const kind = image ? undefined : declaredVideoKind(item);
       const gifSaver = frameOutputs && item.nodeIds?.some(id => frameOutputs.gifSavers.has(id));
-      const gifSlot = gifSaver && (kind === 'gif' || (!kind && !path.extname(filename)));
-      const companionGif = gifSlot && batch === saved && frameOutputs?.requireMovie &&
-        item.nodeIds?.every(id => !frameOutputs.primary.has(id));
+      // Mixed filenames also apply to text workflows and custom exporters.
+      const gifSlot = kind === 'gif' || (gifSaver && !kind && !path.extname(filename));
+      const companionGif = gifSlot && batch === saved && !preferGif && saved.length > 1;
       // Secondary exporters and temporary movies take numbered positions too.
       const movieSlot = frameOutputs && !gifSlot && acceptsFrameMovie(frameOutputs, item.nodeIds) &&
         (kind === 'movie' || (!kind && unlabelledFrame(item)));
@@ -272,7 +272,7 @@ export async function collectComfyOutputBatch(
           downloadError ??= error;
           continue;
         }
-        if (gifSaver || movieSlot) missingOutput ??= error;
+        if (gifSlot || gifSaver || movieSlot) missingOutput ??= error;
         if (batch === previews) previewError ??= error;
         else downloadError ??= error;
         if (checkImageSlot) missingOutput ??= error;
@@ -289,7 +289,7 @@ export async function collectComfyOutputBatch(
       if (mimeType && !failedClip) {
         if (movieSlot && kind === 'movie' && mimeType === 'image/gif') throw incompleteFrameBatch();
         // A GIF saver can return bad bytes even with a video content type.
-        if (frameOutputs && (gifSlot || mimeType === 'image/gif') &&
+        if (!image && (gifSlot || mimeType === 'image/gif') &&
             (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
           if (!companionGif) throw invalidFrameGif();
           companionError ??= invalidFrameGif();
@@ -299,7 +299,10 @@ export async function collectComfyOutputBatch(
         if (frameOutputs && item.nodeIds) {
           sources.set(sourceUrl, item.nodeIds);
           const pendingSavers = mimeType === 'image/gif' ? pendingGifs : pendingMovies;
-          for (const id of item.nodeIds) pendingSavers.delete(id);
+          for (const id of item.nodeIds) {
+            pendingSavers.delete(id);
+            if (frameOutputs.genericSavers.has(id)) pendingMovies.delete(id);
+          }
         }
         continue;
       }
@@ -309,9 +312,12 @@ export async function collectComfyOutputBatch(
       }
       // An empty response or a still in a saved GIF slot must not renumber the next animation.
       if (gifSlot) missingOutput ??= invalidFrameGif();
-      const still = frameOutputs && localImageMime(buffer);
-      if (still && !kind) thumbnails++;
-      else if (movieSlot) missingOutput ??= incompleteFrameBatch();
+      const still = !image && localImageMime(buffer);
+      if (still && !kind) {
+        thumbnails++;
+        // A generic saver can be a thumbnail, but an absent one cannot be assumed to be one.
+        for (const id of item.nodeIds ?? []) if (frameOutputs?.genericSavers.has(id)) pendingMovies.delete(id);
+      } else if (movieSlot) missingOutput ??= incompleteFrameBatch();
       if (remaining.has(item) && still) {
         for (const id of item.nodeIds ?? []) pending.delete(id);
         remaining.delete(item);
@@ -340,6 +346,10 @@ export async function collectComfyOutputBatch(
         throw companionError;
       }
       if (batch === saved && (pendingGifs.size || pendingMovies.size)) throw incompleteFrameBatch();
+      // A MIME label or an ftyp prefix cannot establish that a numbered take is playable.
+      if ((frameOutputs || preferGif !== undefined) && (selected.length > 1 || companionError)) {
+        for (const file of selected) if (file.mimeType.startsWith('video/')) await validateVideo(file.buffer, signal);
+      }
       return selected;
     }
   }

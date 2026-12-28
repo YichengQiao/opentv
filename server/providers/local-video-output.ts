@@ -20,7 +20,7 @@ export function isVideoErrorDocument(buffer: Buffer) {
   return !prefix.includes('\0') && /^(?:\{|\[|<[a-z!?])/i.test(prefix);
 }
 
-async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
+export async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
   signal?.throwIfAborted();
   requireVideoBytes(buffer);
   // Metadata alone cannot prove that a clip contains decodable frames.
