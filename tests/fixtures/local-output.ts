@@ -40,6 +40,11 @@ export const localErrorPages = [
   Buffer.from('Graph execution failed: \x1b[31mout of memory\x1b[0m\n'.repeat(16)),
   Buffer.from('[E] GPU: \x1b[31merror\x1b[0m\n'.repeat(16)),
   Buffer.from('[E] GPU: \x9b31mfailure\x9b0m\n'.repeat(16), 'latin1'),
+  // A partial final packet can already contradict the preceding sync bytes.
+  ...[188, 192].map(size => Buffer.from(((size === 188 ? '' : '[E] ') + 'GPU: \x1b[2Kfailed').padEnd(size).repeat(2) + 'Aborted')),
+  // Two complete M2TS packets in length, including the four-byte prefixes.
+  Buffer.from('[E] GPU: \xe9chec du test'.padEnd(24).repeat(16), 'latin1'),
+  Buffer.from('[E] GPU: \x1b[2Kfailed'.padEnd(24).repeat(16)),
   Buffer.from('G'.repeat(400)),
   ...['Bad gateway', '502 Bad Gateway', 'Error', 'Gateway – unavailable', 'Gateway 网关错误', '⚠️ 网关错误']
     .flatMap(message => [...utf16(message), ...utf16(message + '\0')]),

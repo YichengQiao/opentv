@@ -85,6 +85,19 @@ test('valid audio and video files never hold up the images beside them', async (
   }
 });
 
+test('a partial packet must match the sync byte as soon as it is present', () => {
+  for (const size of [188, 192] as const) {
+    for (const count of [2, 3]) {
+      const stream = transportStream(size);
+      const sync = count * size + size - 188;
+      assert.equal(isMediaContent(stream.subarray(0, count * size)), true);
+      assert.equal(isMediaContent(stream.subarray(0, sync + 1)), true);
+      stream[sync] = 0x41;
+      assert.equal(isMediaContent(stream.subarray(0, sync + 1)), false);
+    }
+  }
+});
+
 test('TS and M2TS require valid packet headers, including adaptation field lengths', () => {
   for (const size of [188, 192] as const) {
     const stream = transportStream(size).subarray(0, size * 2);

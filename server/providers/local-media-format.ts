@@ -19,21 +19,21 @@ export function hasMediaExtension(filename: string) {
   return mediaExtensions.has(/\.[^.\\/]+$/.exec(filename.toLowerCase())?.[0] ?? '');
 }
 
-// Terminal colors can use ESC [ or a single CSI byte. The sample may end mid-sequence.
-const terminalColor = /(?:\x1b\[|\x9b)[\d;:]*(?:m|$)|\x1b$/g;
+// Terminal colors and erase-line commands use ESC [ or a single CSI byte. The sample may end mid-sequence.
+const terminalStyle = /(?:\x1b\[|\x9b)[\d;:]*(?:[mK]|$)|\x1b$/g;
 
 function isTextSample(sample: Buffer, encoding: 'utf-8' | 'utf-16le') {
   try {
     // The last character may straddle the sample boundary. A literal U+FFFD
     // is valid text, so distinguish it from a decoding error.
     const text = new TextDecoder(encoding, { fatal: true }).decode(sample, { stream: true });
-    const plain = text.replace(terminalColor, '').replace(/\0+$/, '');
+    const plain = text.replace(terminalStyle, '').replace(/\0+$/, '');
     return !/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]/.test(plain);
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    // A raw CSI byte is invalid UTF-8. Only accept it in otherwise ASCII diagnostics.
-    return encoding === 'utf-8' && sample.includes(0x9b) &&
-      /^[\t\n\f\r -~]*\0*$/.test(sample.toString('latin1').replace(terminalColor, ''));
+    // A Latin-1 diagnostic can contain accents and single-byte terminal controls.
+    return encoding === 'utf-8' &&
+      /^[\t\n\f\r -~\xa0-\xff]*\0*$/.test(sample.toString('latin1').replace(terminalStyle, ''));
   }
 }
 
@@ -42,13 +42,16 @@ function isTransportStream(buffer: Buffer, size: 188 | 192) {
   if (packets < 2) return false;
   // M2TS prefixes each 188-byte packet with a four-byte timestamp.
   let utf16 = true;
-  for (let i = 0; i < packets; i++) {
-    const start = (i + 1) * size - 188;
+  // A partial packet can disprove sync even before its header is complete.
+  const end = Math.min(buffer.length, 4 * size);
+  for (let start = size - 188; start < end; start += size) {
     if (buffer[start] !== 0x47) return false;
+    if (start + 3 >= end) break;
     if (buffer[start + 1] !== 0) utf16 = false;
     // A packet must have a payload, an adaptation field, or both.
     const control = buffer[start + 3] & 0x30;
     if (!control) return false;
+    if (start + 4 >= end) break;
     if (control === 0x20 && buffer[start + 4] !== 183) return false;
     if (control === 0x30 && buffer[start + 4] > 182) return false;
   }
