@@ -724,7 +724,7 @@ export async function collectComfyOutputs(
           const signature = comfyOutputMime(prefix, null, '');
           checkSlot = !signature || outputLabel(signature, image);
         });
-        file = { buffer, header, type, sourceUrl };
+        file = { buffer, header, type, sourceUrl, status: response.status };
       } catch (error) {
         signal?.throwIfAborted();
         if (!(error instanceof Error)) throw error;
@@ -733,8 +733,12 @@ export async function collectComfyOutputs(
         if (checkSlot) missingOutput ??= error;
         continue;
       }
-      const { buffer, header, type, sourceUrl } = file;
+      const { buffer, header, type, sourceUrl, status } = file;
       const videoLabel = !image && (declaresVideo(item) || outputLabel(type, false));
+      // An empty HTTP 200 can be a placeholder. Never substitute a later clip or preview for a 204/205.
+      if (videoLabel && (status === 204 || status === 205)) {
+        throw Object.assign(new Error('Local generation completed without usable video output'), { code: 'LOCAL_OUTPUT_INVALID' });
+      }
       const failedClip = videoLabel && isText(buffer, header);
       let mimeType = image ? localOutputImageMime(buffer) : failedClip ? undefined : matchingComfyMime(buffer, header, filename);
       // Only classify complete bodies. A partial video can start with an audio page.
