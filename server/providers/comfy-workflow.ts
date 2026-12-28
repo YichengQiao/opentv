@@ -115,19 +115,18 @@ function frameLiterals(graph: Graph) {
   return (value: unknown) => Array.isArray(value) ? read(value) : isRecord(value) ? value.__value__ : value;
 }
 
-// Only a known false value makes a VHS output temporary. Keep unknown
-// controls on the saved path and leave the submitted graph untouched.
-function isTemporaryOutput(graph: Graph, value: unknown) {
+function knownBoolean(graph: Graph, value: unknown): boolean | undefined {
   const seen = new Set<string>();
   while (Array.isArray(value)) {
     const [id, slot] = value;
-    if (value.length !== 2 || typeof id !== 'string' || slot !== 0 || seen.has(id)) return false;
+    if (value.length !== 2 || typeof id !== 'string' || slot !== 0 || seen.has(id)) return;
     const node = graph[id];
-    if (node?.class_type !== 'PrimitiveBoolean') return false;
+    if (node?.class_type !== 'PrimitiveBoolean') return;
     seen.add(id);
     value = node.inputs.value;
   }
-  return (isRecord(value) ? value.__value__ : value) === false;
+  const literal = isRecord(value) ? value.__value__ : value;
+  return typeof literal === 'boolean' ? literal : undefined;
 }
 
 // Each saver must supply its own frames. A separate preview or another movie
@@ -160,7 +159,7 @@ function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof fr
   if (name === 'SaveAnimatedGIF') return 'gif';
   if (name === 'SaveAnimatedWEBP' || name === 'SaveAnimatedPNG') return 'animation';
   const format = literal(inputs.format);
-  const temporary = isTemporaryOutput(graph, inputs.save_output);
+  const temporary = knownBoolean(graph, inputs.save_output) === false;
   if (name === 'VHS_VideoCombine') {
     if (format === 'image/gif') return temporary ? 'temporaryGif' : 'gif';
     if (typeof format === 'string' && format.startsWith('image/')) return 'animation';
@@ -198,6 +197,13 @@ function dependencies(graph: Graph, node: ComfyNode) {
   for (const current of connected) {
     // GetImageSize supplies only dimensions and batch size. Its source can size an entirely different frame.
     if (current.class_type === 'GetImageSize') continue;
+    if (current.class_type === 'ComfySwitchNode') {
+      // ComfyUI evaluates only the selected input. A runtime switch can still select either branch.
+      const selected = knownBoolean(graph, current.inputs.switch);
+      if (selected !== false) follow(current.inputs.on_true);
+      if (selected !== true) follow(current.inputs.on_false);
+      continue;
+    }
     for (const value of Object.values(current.inputs)) follow(value);
   }
   return connected;

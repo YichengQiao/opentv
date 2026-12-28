@@ -148,6 +148,32 @@ for (const engine of ['comfyui', 'freevideo']) {
     await prepareComfyVideoWorkflow(graph('end'), 0, undefined, opts);
   });
 
+  test(engine + ' counts only the active branch of a known ComfyUI frame switch', async t => {
+    isolateLocalWorkflows(t);
+    const opts = { notes: 'engine=' + engine, model: 'local/minimax-h3-fl2va', prompt: 'shot',
+      mode: 'first-last-frame', image: makeValidPng(255, 0, 0), lastImage: makeValidPng(0, 0, 255) };
+    const graph = (control: unknown, onTrue = 'end', onFalse = 'old', value: unknown = false) => JSON.stringify({
+      start: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
+      end: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
+      old: { class_type: 'LoadImage', inputs: { image: 'old.png' } },
+      flag: { class_type: 'PrimitiveBoolean', inputs: { value } },
+      pick: { class_type: 'ComfySwitchNode', inputs: { switch: control, on_true: [onTrue, 0], on_false: [onFalse, 0] } },
+      pair: { class_type: 'ImageBatch', inputs: { image1: ['start', 0], image2: ['pick', 0] } },
+      save: { class_type: 'SaveWEBM', inputs: { images: ['pair', 0] } },
+    });
+    const check = (spec: string) => prepareComfyVideoWorkflow(spec, 0, undefined, opts);
+    const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('Unexpected upload'); });
+    for (const spec of [graph(false), graph(['flag', 0]), graph({ __value__: false }), graph(true, 'old', 'end')]) {
+      await assert.rejects(check(spec), /LAST_FRAME/);
+      await assert.rejects(generateLocalVideo(opts, { OPENTV_LOCAL_H3_WORKFLOW: spec }), /LAST_FRAME/);
+    }
+    assert.equal(fetch.mock.callCount(), 0);
+    await check(graph(true));
+    await check(graph(false, 'old', 'end'));
+    await check(graph(['flag', 0], 'end', 'old', true));
+    await check(graph(['flag', 0], 'end', 'old', ['flag', 0]));
+  });
+
   test(engine + ' keeps both selected frames in the primary movie alongside a first-frame preview', async t => {
     const env = isolateLocalWorkflows(t);
     const dir = await mkdtemp(join(tmpdir(), 'frame-webm-'));
