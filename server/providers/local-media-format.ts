@@ -38,13 +38,14 @@ function isTextSample(sample: Buffer, encoding: 'utf-8' | 'utf-16le') {
 }
 
 function isTransportStream(buffer: Buffer, size: 188 | 192) {
+  // Require two packet intervals from the first sync byte, after any M2TS timestamp.
+  const prefix = size - 188;
+  if (buffer.length < prefix + 2 * size) return false;
   const packets = Math.min(4, Math.floor(buffer.length / size));
-  if (packets < 2) return false;
-  // M2TS prefixes each 188-byte packet with a four-byte timestamp.
   let utf16 = true;
   // A partial packet can disprove sync even before its header is complete.
   const end = Math.min(buffer.length, 4 * size);
-  for (let start = size - 188; start < end; start += size) {
+  for (let start = prefix; start < end; start += size) {
     if (buffer[start] !== 0x47) return false;
     if (start + 3 >= end) break;
     if (buffer[start + 1] !== 0) utf16 = false;
