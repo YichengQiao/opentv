@@ -205,7 +205,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       if (!candidate.listed && candidate.choices && (best || firstError)) continue;
       if (!candidate.listed && firstError?.code === 'local_video_engine_not_ready') continue;
       // The standard loader's legacy default cannot stand in for a custom ID.
-      if (best && !freeVideoNode && !candidate.listed && !builtInVideoVariant(model)) continue;
+      if ((best || firstError) && !freeVideoNode && !candidate.listed && !builtInVideoVariant(model)) continue;
       if (!best || preferGenerator(candidate, best)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
@@ -220,14 +220,14 @@ type GeneratorPlan = ReturnType<typeof planGenerator>;
 
 function preferGenerator(candidate: GeneratorPlan, current: GeneratorPlan) {
   if (candidate.inputsKnown !== current.inputsKnown) {
-    // A text field accepts the requested model. Keep its declared image links
-    // ahead of a checkpoint match that would have to guess the frame inputs.
+    // Prefer declared image links unless the dropdown excludes the model
+    // and the other generator has a confirmed checkpoint.
     const declared = candidate.inputsKnown ? candidate : current;
-    if (declared.freeText || candidate.listed === current.listed) return candidate.inputsKnown;
+    if (declared.choices && !declared.listed && (candidate.listed || current.listed)) return candidate.listed;
+    return candidate.inputsKnown;
   }
   if (candidate.listed !== current.listed) return candidate.listed;
-  // A dropdown that omits the requested model cannot accept its alias.
-  return !!current.choices && !!candidate.freeText;
+  return !!candidate.freeText && !current.freeText;
 }
 
 function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: string | undefined,

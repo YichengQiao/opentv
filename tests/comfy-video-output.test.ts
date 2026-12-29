@@ -81,6 +81,72 @@ test('keeps a legacy generator when no node advertises frame inputs', async t =>
 });
 
 for (const engine of ['comfyui', 'freevideo']) {
+  for (const reversed of [false, true]) {
+    const order = reversed ? 'reversed' : 'original';
+    const ordered = (a: object, b: object) => reversed ? { ...b, ...a } : { ...a, ...b };
+    const widget = { FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { required: { steps: ['INT'] } } } };
+    const sampler = { MiniMaxH3Sampler: { output: ['VIDEO'] } };
+
+    test(engine + ' preserves the first custom model failure in ' + order + ' order', async t => {
+      const calls: string[] = [];
+      let catalog: object;
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        calls.push(new URL(url).pathname);
+        return Response.json(catalog);
+      });
+      for (const [nodes, error] of [
+        [framesOnly, /CreateVideo/], [widget, /FreeVideoMiniMaxH3/],
+        [ordered(framesOnly, widget), reversed ? /FreeVideoMiniMaxH3/ : /CreateVideo/],
+      ] as const) {
+        for (const required of [{}, { model_name: ['STRING'] }, { model_name: [['minimax-h3-fl2va']] }]) {
+          const pair = { ...sampler, MiniMaxH3Loader: { input: { required } } };
+          catalog = { LoadImage: {}, SaveVideo, ...ordered(nodes, pair) };
+          await assert.rejects(generateLocalVideo({
+            notes: 'engine=' + engine, model: 'custom-video', prompt: 'test', image: VALID_PNG_BUFFER,
+            beforeDispatch: async () => { calls.push('dispatch'); },
+          }, {}), error);
+          assert.deepEqual(calls.splice(0), ['/object_info']);
+        }
+      }
+    });
+
+    test(engine + ' accepts a confirmed custom checkpoint after failures in ' + order + ' order', async t => {
+      const graph = await submit(t, {
+        LoadImage: {}, SaveVideo, ...ordered(framesOnly, widget),
+        MiniMaxH3Loader: { input: { required: { model_name: [['minimax-h3-fl2va', 'custom-video']] } } },
+        MiniMaxH3Sampler: { output: ['VIDEO'], input: { required: { first_frame: ['IMAGE'] } } },
+      }, engine, '', [VALID_PNG_BUFFER], 'custom-video');
+      assert.equal(graph[2].inputs.model_name, 'custom-video');
+      assert.deepEqual(graph[3].inputs.model, ['2', 0]);
+      assert.deepEqual(graph[3].inputs.first_frame, ['1', 0]);
+    });
+
+    for (const slots of [['first_frame'], ['first_frame', 'last_frame'], ['reference_image']]) {
+      const checkpoint = slots[0] === 'reference_image' ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
+      const optional = Object.fromEntries(slots.map(name => [name, ['IMAGE']]));
+      const unknown = { FreeVideoGenerate: { output: ['VIDEO'], input: { optional } } };
+      const text = { FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { optional: { ...optional, model: ['STRING'] } } } };
+      const pair = { ...sampler, MiniMaxH3Loader: { input: { required: { model_name: [[checkpoint]] } } } };
+      for (const [nodes, expected, scenario] of [
+        [ordered(unknown, pair), 'FreeVideoGenerate', 'declared images'],
+        [ordered(unknown, text), 'FreeVideoMiniMaxH3', 'explicit model'],
+        [{ ...ordered(unknown, text), ...pair }, 'FreeVideoMiniMaxH3', 'explicit model with sampler'],
+      ] as const) {
+        test([engine, 'prefers', scenario, order, ...slots].join(' '), async t => {
+          const graph = await submit(t, { LoadImage: {}, SaveVideo, ...nodes }, engine, '',
+            slots.map(() => Buffer.from(VALID_PNG_BUFFER)), 'local/' + checkpoint);
+          const generator = graph[slots.length + 1];
+          assert.equal(generator.class_type, expected);
+          assert.equal(generator.inputs.model, 'local/' + checkpoint);
+          for (const [index, name] of slots.entries()) {
+            assert.deepEqual(generator.inputs[name], [String(index + 1), 0]);
+            assert.equal(graph[index + 1].inputs.image, (index + 3) + '.png');
+          }
+        });
+      }
+    }
+  }
+
   for (const listed of [false, true]) {
     test(engine + ' submits the selected custom model with a ' + (listed ? 'matching' : 'built-in-only') + ' loader', async t => {
       const options = ['minimax-h3-fl2va', 'minimax-h3-ref2va'];
