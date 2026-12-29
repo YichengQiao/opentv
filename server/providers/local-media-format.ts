@@ -28,7 +28,8 @@ function isTextSample(sample: Buffer, encoding: 'utf-8' | 'utf-16le') {
     // is valid text, so distinguish it from a decoding error.
     const text = new TextDecoder(encoding, { fatal: true }).decode(sample, { stream: true });
     const plain = text.replace(terminalStyle, '').replace(/\0+$/, '');
-    return !/[\x00-\x08\x0b\x0e-\x1f\x7f\ufffe\uffff]/.test(plain);
+    if (encoding === 'utf-16le' && /[\ufffe\uffff]/.test(plain)) return false;
+    return !/[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(plain);
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
     // A Latin-1 diagnostic can contain accents and single-byte terminal controls.
