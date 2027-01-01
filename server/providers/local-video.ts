@@ -767,9 +767,9 @@ export async function generateLocalVideo(
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   }, env);
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
-  const builtIn = custom ? undefined : builtInVideoInputs(opts);
-  const references = builtIn?.references ?? opts.referenceImages ?? [];
-  const sharedFirst = builtIn?.variant === 'ref2va' && !!opts.image && references[0] === opts.image;
+  const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
+  // Provider routing already resolved built-in aliases. A remaining alias can be a registered custom ID.
+  const sharedFirst = opts.model === 'local/minimax-h3-ref2va' && !!opts.image && references[0] === opts.image;
   const images = { first_frame: !!opts.image, last_frame: !!opts.lastImage, reference_image: references.length > 0, sharedFirst };
   const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model, images, opts.signal);
   opts.signal?.throwIfAborted();

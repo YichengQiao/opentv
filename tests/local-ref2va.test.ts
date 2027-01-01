@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { ProviderService } from '../server/providers/store.ts';
+import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
+import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
+
+const SaveVideo = { input: { required: { video: ['VIDEO'] } } };
+const shared = { first_frame: ['IMAGE'], reference_image: ['IMAGE'] };
+const builtIn = 'local/minimax-h3-ref2va';
+const aliases = ['local-h3-ref', 'local/h3-ref2va'];
+const generator = (required: object) => ({ output: ['VIDEO'], input: { required } });
+
+async function fixture(t: TestContext, engine: string, nodes: object, customIds: string[] = []) {
+  isolateLocalWorkflows(t);
+  const dir = await mkdtemp(join(tmpdir(), 'shared-ref2va-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const image = join(dir, 'frame.png');
+  await writeFile(image, makeValidPng());
+  const providerId = 'local-minimax-h3';
+  const service = new ProviderService(join(dir, 'config.json'));
+  await service.upsertProvider({
+    id: providerId, name: 'Test', kind: 'local-video', enabled: true,
+    baseUrl: 'http://localhost:8188', notes: 'engine=' + engine,
+    customModels: customIds.map(id => ({ id, name: id, displayName: id, modality: 'video', providerId,
+      providerKind: 'local-video', categories: [], costTier: 'standard' })),
+  });
+  const calls: string[] = [];
+  const prompts: Record<string, { class_type: string; inputs: Record<string, unknown> }>[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const route = new URL(url).pathname;
+    calls.push(route);
+    if (route === '/object_info') return Response.json({ LoadImage: {}, SaveVideo, ...nodes });
+    if (route === '/upload/image') return Response.json({ name: 'frame.png' });
+    if (route === '/prompt') {
+      prompts.push(JSON.parse(String(init.body)).prompt);
+      return Response.json({ prompt_id: 'job' });
+    }
+    if (route === '/history/job') return Response.json({ job: { outputs: { save: { videos: [{ filename: 'clip.mp4' }] } } } });
+    if (route === '/view') return new Response(new Uint8Array(VALID_MP4_BUFFER));
+    assert.fail('Unexpected route ' + route);
+  });
+  const run = (model: string) => service.generateVideo({
+    model, providerId, mode: 'image-to-video', prompt: 'test', image, referenceImages: [image],
+    beforeDispatch: async () => { calls.push('dispatch'); },
+  });
+  return { run, calls, prompts };
+}
+
+for (const engine of ['comfyui', 'freevideo']) {
+  for (const [excluded, fallback] of [
+    [[['MiniMax-H3-FL2VA']], { model: ['STRING'] }],
+    [['COMBO', { options: ['other'] }], {}],
+  ] as const) {
+    const field = 'model' in fallback ? 'free-text' : 'default';
+    test(engine + ' keeps a compatible ' + field + ' checkpoint after a single-input Ref2VA mismatch', async t => {
+      const { run, calls, prompts } = await fixture(t, engine, {
+        FreeVideoGenerate: generator({ first_frame: ['IMAGE'], model: excluded }),
+        FreeVideoMiniMaxH3: generator({ ...shared, ...fallback }),
+      });
+      const result = await run('local-h3-ref');
+      assert.equal(result.modelId, builtIn);
+      assert.deepEqual(calls, ['/object_info', 'dispatch', '/upload/image', '/prompt', '/history/job', '/view']);
+      const node = Object.values(prompts[0]).find(n => n.class_type === 'FreeVideoMiniMaxH3');
+      assert.ok(node);
+      assert.equal(node.inputs.model, builtIn);
+      assert.deepEqual(node.inputs.first_frame, ['1', 0]);
+      assert.deepEqual(node.inputs.reference_image, ['1', 0]);
+    });
+  }
+
+  test(engine + ' stops before upload when the only shared-image dropdown excludes Ref2VA', async t => {
+    const { run, calls } = await fixture(t, engine, {
+      FreeVideoGenerate: generator({ reference_image: ['IMAGE'], model: [['other']] }),
+    });
+    await assert.rejects(run(builtIn), { code: 'local_video_engine_not_ready' });
+    assert.deepEqual(calls, ['/object_info']);
+  });
+
+  for (const id of aliases) {
+    test(engine + ' requires both sockets for a registered ' + id + ' model', async t => {
+      const { run, calls } = await fixture(t, engine, {
+        FreeVideoGenerate: generator({ first_frame: ['IMAGE'], model: ['STRING'] }),
+      }, [id]);
+      await assert.rejects(run(id), /reference_image/);
+      assert.deepEqual(calls, ['/object_info']);
+    });
+  }
+}

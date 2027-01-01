@@ -212,7 +212,9 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       const candidate = planGenerator(nodes, freeVideoNode, model, images);
       if (!model || (candidate.listed && candidate.inputsKnown)) return candidate.plan;
       if (!candidate.listed && (best || firstError)) {
-        if (candidate.choices || firstError?.code === 'local_video_engine_not_ready') continue;
+        // A single-socket node's checkpoint list says nothing about another
+        // generator that can accept the shared image with a STRING or default model.
+        if (candidate.choices || (firstError?.code === 'local_video_engine_not_ready' && !images?.sharedFirst)) continue;
         // ComfyUI drops undeclared literals. Only a FreeVideo STRING field gets
         // the custom ID here. An unlisted standard loader uses its built-in default.
         if (!builtInVideoVariant(model) && !(freeVideoNode && candidate.freeText)) continue;
@@ -265,6 +267,11 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   // A built-in fallback may appear in the dropdown even for an unrelated custom model.
   const match = choices && resolveVideoModel(choices, model, true);
   const checkpoint = match ?? fallback;
+  // Only adapt a shared input when the node can take the proposed checkpoint.
+  // Generic dropdown entries can leave model resolution inconclusive.
+  if (omitImage && choices && !choices.includes(checkpoint)) {
+    throw new LocalVideoError('model', undefined, 'MiniMax H3 REF2VA');
+  }
   const modelSlot = catalog && images && !freeVideoNode ? loaderModelSlot(catalog) : 0;
   return { plan: { freeVideoNode, output, checkpoint, modelSlot, omitImage }, choices, freeText, listed: match !== undefined, inputsKnown };
 }
