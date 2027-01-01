@@ -81,6 +81,49 @@ test('keeps a legacy generator when no node advertises frame inputs', async t =>
 });
 
 for (const engine of ['comfyui', 'freevideo']) {
+  test(engine + ' rejects a custom fallback without a model input before dispatch', async t => {
+    const calls: string[] = [];
+    let alternative: object;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      calls.push(new URL(url).pathname);
+      return Response.json({ ...framesOnly, SaveVideo, LoadImage: {}, FreeVideoMiniMaxH3: alternative });
+    });
+    for (const input of [undefined, { required: { prompt: ['STRING'] } }, { optional: { first_frame: ['IMAGE'] } }]) {
+      alternative = { output: ['VIDEO'], input };
+      await assert.rejects(generateLocalVideo({
+        notes: 'engine=' + engine, model: 'custom-video', prompt: 'test', image: VALID_PNG_BUFFER,
+        beforeDispatch: async () => { calls.push('dispatch'); },
+      }, {}), /CreateVideo/);
+      assert.deepEqual(calls.splice(0), ['/object_info']);
+    }
+  });
+
+  for (const category of ['required', 'optional']) {
+    test(engine + ' passes the custom ID through a fallback ' + category + ' STRING field', async t => {
+      const graph = await submit(t, {
+        ...framesOnly, SaveVideo, FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { [category]: { model: ['STRING'] } } },
+      }, engine, '', undefined, 'custom-video');
+      assert.equal(graph[1].class_type, 'FreeVideoMiniMaxH3');
+      assert.equal(graph[1].inputs.model, 'custom-video');
+    });
+  }
+
+  test(engine + ' keeps a working custom model over an alternative with only frame metadata', async t => {
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { required: { model: ['STRING'] } } },
+      FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { optional: { first_frame: ['IMAGE'] } } },
+    }, engine, '', [VALID_PNG_BUFFER], 'custom-video');
+    assert.equal(graph[2].class_type, 'FreeVideoGenerate');
+    assert.equal(graph[2].inputs.model, 'custom-video');
+  });
+
+  test(engine + ' still accepts a lone legacy generator without model metadata', async t => {
+    const graph = await submit(t, { ...direct, SaveVideo }, engine, '', undefined, 'custom-video');
+    assert.equal(graph[1].class_type, 'FreeVideoMiniMaxH3');
+    assert.equal(graph[1].inputs.model, 'custom-video');
+  });
+
   for (const reversed of [false, true]) {
     const order = reversed ? 'reversed' : 'original';
     const ordered = (a: object, b: object) => reversed ? { ...b, ...a } : { ...a, ...b };

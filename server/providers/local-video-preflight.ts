@@ -201,11 +201,12 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
     try {
       const candidate = planGenerator(nodes, freeVideoNode, model, images);
       if (!model || (candidate.listed && candidate.inputsKnown)) return candidate.plan;
-      // Never switch to an unlisted dropdown value or guess a missing checkpoint.
-      if (!candidate.listed && candidate.choices && (best || firstError)) continue;
-      if (!candidate.listed && firstError?.code === 'local_video_engine_not_ready') continue;
-      // The standard loader's legacy default cannot stand in for a custom ID.
-      if ((best || firstError) && !freeVideoNode && !candidate.listed && !builtInVideoVariant(model)) continue;
+      if (!candidate.listed && (best || firstError)) {
+        if (candidate.choices || firstError?.code === 'local_video_engine_not_ready') continue;
+        // ComfyUI drops undeclared literals. Only a FreeVideo STRING field gets
+        // the custom ID here. An unlisted standard loader uses its built-in default.
+        if (!builtInVideoVariant(model) && !(freeVideoNode && candidate.freeText)) continue;
+      }
       if (!best || preferGenerator(candidate, best)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
