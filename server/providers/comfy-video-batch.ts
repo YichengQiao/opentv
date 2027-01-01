@@ -3,7 +3,7 @@ import { classifyDroppedFile } from '../../shared/asset-drop.ts';
 import type { ComfyHistoryOutputItem } from './comfy-output.ts';
 import { acceptsFrameMovie, selectVideoOutputs, textVideoSavers, type ComfyPromptOptions } from './comfy-workflow.ts';
 import { localImageMime } from './local-image-format.ts';
-import { validateVideo } from './local-video-output.ts';
+import { validGifOutput, validateVideo } from './local-video-output.ts';
 import type { LocalMediaOutput } from './local-video.ts';
 
 function incompleteBatch() {
@@ -22,9 +22,13 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
   const canPreview = () => !pending.size && !remaining.size;
 
   function start(batch: ComfyHistoryOutputItem[]) {
-    const pendingGifs = new Set(savers?.gifSavers);
-    // A generic exporter can supply another movie, but may itself be a thumbnail.
-    const pendingMovies = new Set(savers && (savers.movieSavers.size > 1 || text?.hasGeneric) ? savers.movieSavers : []);
+    // Saved and temporary results are alternatives. Check only the batch being published.
+    const temporary = batch !== saved;
+    const gifs = temporary ? savers?.temporaryGifs : savers?.gifSavers;
+    const movies = temporary ? savers?.temporaryMovies : savers?.movieSavers;
+    const pendingGifs = new Set(gifs);
+    const mixed = !!savers?.genericSavers.size && !!gifs?.size;
+    const pendingMovies = new Set(movies && (temporary || movies.size > 1 || mixed) ? movies : []);
     let companionError: Error | undefined;
     let thumbnails = 0;
     let ambiguousStill = false;
@@ -41,8 +45,8 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
       const synthetic = single && batch.length === 1 && (batch === saved || !saved.length) &&
         !item.nodeIds?.some(id => Object.hasOwn(workflow, id));
       const ids = synthetic ? single : item.nodeIds ?? [];
-      const gifSaver = ids.some(id => savers?.gifSavers.has(id));
-      const gifSlot = gif || (gifSaver && !declaredMovie && !path.extname(filename) && candidate);
+      const gifSaver = ids.some(id => gifs?.has(id));
+      const gifSlot = gif || (gifSaver && !declaredMovie && (temporary || !path.extname(filename)) && candidate);
       const companion = gifSlot && batch === saved && !preferGif && saved.length > 1;
       const movieSlot = !gifSlot && candidate && (!frameOutputs || acceptsFrameMovie(frameOutputs, ids));
 
@@ -52,10 +56,9 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         return true;
       }
 
-      function accept(buffer: Buffer, mimeType: string, url: string) {
+      async function accept(buffer: Buffer, mimeType: string, url: string, signal?: AbortSignal) {
         if (declaredMovie && mimeType === 'image/gif') throw incompleteBatch();
-        if ((gifSlot || mimeType === 'image/gif') &&
-            (localImageMime(buffer) !== 'image/gif' || buffer.at(-2) !== 0 || buffer.at(-1) !== 0x3b)) {
+        if ((gifSlot || mimeType === 'image/gif') && !(await validGifOutput(buffer, signal))) {
           const error = incompleteBatch();
           if (failed(error)) return false;
           throw error;
@@ -63,7 +66,7 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         sources.set(url, ids);
         for (const id of ids) {
           (mimeType === 'image/gif' ? pendingGifs : pendingMovies).delete(id);
-          if (frameOutputs?.genericSavers.has(id)) pendingMovies.delete(id);
+          if (savers?.genericSavers.has(id)) pendingMovies.delete(id);
         }
         return true;
       }
@@ -74,11 +77,11 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         if (localImageMime(buffer)) {
           // An unlabelled still may enable a preview-only fallback. It cannot
           // prove a movie slot was a thumbnail alongside another saved movie.
-          if (movieSlot && (!frameOutputs || ids.some(id => frameOutputs.movieSavers.has(id)) ||
+          if (movieSlot && (!frameOutputs || ids.some(id => movies?.has(id)) ||
               !ids.some(id => frameOutputs.checked.has(id)))) ambiguousStill = true;
           thumbnails++;
           for (const id of ids) {
-            if (frameOutputs?.genericSavers.has(id)) pendingMovies.delete(id);
+            if (savers?.genericSavers.has(id)) pendingMovies.delete(id);
             pending.delete(id);
           }
           remaining.delete(item);
@@ -100,9 +103,9 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
       const loneMovie = selected.length === 1 && selected[0].mimeType.startsWith('video/');
       // Only a lone GIF beside one verified movie can fail without shifting later takes.
       if (companionError && (saved.length - thumbnails !== 2 || !loneMovie)) throw companionError;
-      const missingGif = batch === saved && pendingGifs.size > 0;
-      if (missingGif && (!loneMovie || savers?.gifSavers.size !== 1)) throw incompleteBatch();
-      if (batch === saved && pendingMovies.size) throw incompleteBatch();
+      const missingGif = pendingGifs.size > 0;
+      if (missingGif && (temporary || !loneMovie || gifs?.size !== 1)) throw incompleteBatch();
+      if (pendingMovies.size) throw incompleteBatch();
       if (preferGif === false || selected.length > 1 || companionError || missingGif) {
         for (const file of selected) if (file.mimeType.startsWith('video/')) await validateVideo(file.buffer, signal);
       }

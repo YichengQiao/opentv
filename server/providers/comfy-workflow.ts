@@ -148,6 +148,8 @@ type FrameOutputs = {
   primary: Set<string>;
   checked: Map<string, boolean>;
   requireMovie: boolean;
+  temporaryMovies: ReadonlySet<string>;
+  temporaryGifs: ReadonlySet<string>;
   gifSavers: ReadonlySet<string>;
   movieSavers: ReadonlySet<string>;
   genericSavers: ReadonlySet<string>;
@@ -185,16 +187,20 @@ export function textVideoSavers(workflow: unknown) {
   const literal = frameLiterals(workflow);
   const movieSavers = new Set<string>(), gifSavers = new Set<string>();
   const candidates: string[] = [];
-  let hasGeneric = false;
+  const genericSavers = new Set<string>();
+  const temporaryMovies = new Set<string>(), temporaryGifs = new Set<string>();
   for (const [id, node] of Object.entries(workflow)) {
     const kind = outputKind(workflow, node, literal);
     if (!kind) continue;
     candidates.push(id);
-    if (kind === 'generic') hasGeneric = true;
+    if (kind === 'generic') genericSavers.add(id);
+    if (kind === 'temporaryMovie') temporaryMovies.add(id);
+    if (kind === 'temporaryGif') temporaryGifs.add(id);
     if (kind === 'gif') gifSavers.add(id);
-    if (kind === 'movie' || kind === 'custom') movieSavers.add(id);
+    if (kind === 'movie' || kind === 'custom' || kind === 'generic') movieSavers.add(id);
   }
-  return { movieSavers, gifSavers, hasGeneric, single: candidates.length === 1 ? candidates : undefined };
+  return { movieSavers, gifSavers, genericSavers, temporaryMovies, temporaryGifs,
+    single: candidates.length === 1 ? candidates : undefined };
 }
 
 function dependencies(graph: Graph, node: ComfyNode) {
@@ -274,7 +280,10 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     const gifSavers = new Set(groups.get('gif')?.keys());
     const genericSavers = new Set(valid('generic'));
     const movieSavers = new Set([...valid('movie'), ...valid('custom'), ...genericSavers]);
-    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers };
+    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
+      // frameDownloads isolates requested temporary GIFs from the movie previews.
+      temporaryMovies: new Set(frames.preferGif && kind === 'temporaryGif' ? [] : valid('temporaryMovie')),
+      temporaryGifs: new Set(valid('temporaryGif')) };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);

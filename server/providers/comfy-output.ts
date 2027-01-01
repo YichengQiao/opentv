@@ -747,7 +747,7 @@ export async function collectComfyOutputs(
         }
       }
       if (mimeType) {
-        if (slot && !slot.accept(buffer, mimeType, sourceUrl)) continue;
+        if (slot && !(await slot.accept(buffer, mimeType, sourceUrl, signal))) continue;
         if (unsupportedVideo) missingOutput ??= unsupportedVideo;
         outputs.push({ buffer, mimeType, sourceUrl });
         continue;

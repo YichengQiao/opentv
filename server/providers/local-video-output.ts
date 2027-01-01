@@ -1,5 +1,7 @@
 import { resolveMediaBinaries } from '../media/ffmpeg.ts';
-import { inspectLocalVideoOutput } from '../media/validate-media.ts';
+import { withMediaBuffer } from '../media/media-buffer.ts';
+import { decodeWithFfmpeg, inspectLocalVideoOutput } from '../media/validate-media.ts';
+import { localImageMime } from './local-image-format.ts';
 import { hasCompleteRange } from './local-output-download.ts';
 import { localFailure, localResponseError } from './local-diagnostics.ts';
 import type { LocalMediaOutput } from './local-video.ts';
@@ -21,10 +23,7 @@ export function isVideoErrorDocument(buffer: Buffer) {
   return !prefix.includes('\0') && /^(?:\{|\[|<[a-z!?])/i.test(prefix);
 }
 
-export async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  requireVideoBytes(buffer);
-  // Metadata alone cannot prove that a clip contains decodable frames.
+async function requireDecoder(signal?: AbortSignal) {
   const { ffmpeg, ffprobe } = await resolveMediaBinaries();
   signal?.throwIfAborted();
   if (!ffmpeg) {
@@ -32,6 +31,44 @@ export async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
       code: 'FFMPEG_UNAVAILABLE',
     }), 'output');
   }
+  return { ffmpeg, ffprobe };
+}
+
+// A trailer byte inside a color table or a data block is not the end of the GIF.
+// Walk the block boundaries before asking FFmpeg to decode the image data.
+function completeGif(buffer: Buffer) {
+  if (localImageMime(buffer) !== 'image/gif' || buffer.length < 13) return false;
+  const palette = (flags: number) => flags & 0x80 ? 6 << (flags & 7) : 0;
+  let offset = 13 + palette(buffer[10]), image = false;
+  while (offset < buffer.length) {
+    const block = buffer[offset++];
+    if (block === 0x3b) return image && offset === buffer.length;
+    if (block === 0x21) offset++; // extension label
+    else if (block === 0x2c) {
+      offset += 9 + palette(buffer[offset + 8]); // descriptor and local color table
+      offset++; // LZW minimum code size
+      if (!buffer[offset]) return false;
+      image = true;
+    } else return false;
+    while (buffer[offset]) offset += 1 + buffer[offset];
+    offset++; // sub-block terminator
+  }
+  return false;
+}
+
+export async function validGifOutput(buffer: Buffer, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (!completeGif(buffer)) return false;
+  const { ffmpeg } = await requireDecoder(signal);
+  const result = await withMediaBuffer(buffer, 'image', file => decodeWithFfmpeg(ffmpeg, file, 'image', buffer, signal, 'gif'));
+  return result.ok;
+}
+
+export async function validateVideo(buffer: Buffer, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  requireVideoBytes(buffer);
+  // Metadata alone cannot prove that a clip contains decodable frames.
+  const { ffmpeg, ffprobe } = await requireDecoder(signal);
   let check;
   try {
     check = await inspectLocalVideoOutput(buffer, { ffmpeg, ffprobe }, signal);

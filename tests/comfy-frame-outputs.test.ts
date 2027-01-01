@@ -44,6 +44,65 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
+  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches']) {
+    test(engine + ' preserves take numbers across incomplete ' + layout, async t => {
+      const { graph, run, dir, service, providerId } = await fixture(t, engine);
+      const text = layout === 'text exports';
+      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+      const ids = ['save', 'one', 'two'];
+      const isGif = (i: number) => layout === 'temporary GIFs' || (layout !== 'temporary movies' && i > 0);
+      const ext = (i: number) => isGif(i) ? '.gif' : '.mp4';
+      const paths = ids.map((_, i) => join(dir, 'take' + (i ? '-' + (i + 1) : '') + ext(i)));
+      const read = () => Promise.all(paths.map(path => readFile(path)));
+      const save = () => text ? service.generateVideo({ providerId, requiredProviderId: providerId,
+        model: 'local-h3', prompt: 'shot', saveToPath: paths[0] }) : run('take' + ext(0));
+      graph(text ? { save: movie('pair'), one: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } },
+        two: animation('pair') } : Object.fromEntries(ids.map((id, i) => [id, { class_type: 'VHS_VideoCombine',
+          inputs: { images: ['pair', 0], save_output: false, format: isGif(i) ? 'image/gif' : 'video/h264-mp4' } }])));
+      const files = ids.map((id, i) => ({ filename: id + ext(i), type: text ? 'output' : 'temp' }));
+      const bodies = ids.map((_, i) => Buffer.from(isGif(i) ? gif : VALID_MP4_BUFFER));
+      if (isGif(2)) bodies[2][16] = 0;
+      else bodies[2].write('iso2', 8);
+      let one: object | undefined, replacement: Buffer | undefined;
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+        if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+        if (pathname === '/history/job') return Response.json({ job: { outputs: {
+          save: { files: [files[0]] }, one, two: { files: [files[2]] },
+        } } });
+        const name = searchParams.get('filename')!;
+        if (name === 'thumb.png') return new Response(new Uint8Array(makeValidPng()));
+        const i = files.findIndex(file => file.filename === name);
+        return new Response(new Uint8Array(i === 1 && replacement ? replacement : bodies[i]));
+      });
+      const previous = paths.map((_, i) => isGif(i) ? gif : VALID_MP4_BUFFER);
+      await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+      const blocked = async () => {
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), previous);
+      };
+      for (one of [undefined, {}, { files: [] }]) await blocked();
+      one = { files: [files[1]] };
+      if (isGif(1)) {
+        const truncated = Buffer.from(gif.subarray(0, 16)), corrupt = Buffer.from(gif);
+        truncated[15] = 0x3b; // false trailer inside the color table
+        corrupt[29] = 0xff; // invalid LZW code size, complete blocks and trailer
+        files[1].filename = 'unlabelled';
+        for (replacement of [truncated, corrupt, makeValidPng()]) await blocked();
+        replacement = undefined;
+      }
+      await save();
+      assert.deepEqual(await read(), bodies);
+      if (text) {
+        one = { files: [{ filename: 'thumb.png' }] };
+        assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
+      } else if (layout === 'temporary mixed batches') {
+        assert.deepEqual((await run('preview.gif')).outputs.map(file => file.buffer), bodies.slice(1));
+      }
+    });
+  }
+
   for (const gifFirst of [false, true]) for (const layout of ['single', 'dedicated', 'mixed']) {
     const dedicated = layout !== 'single';
     const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
