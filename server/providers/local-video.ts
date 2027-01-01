@@ -489,6 +489,7 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
     throw new Error(`Local generation timed out waiting for job ${promptId}`);
   });
 
+  if (opts.frameOutputs?.forHistory) opts = { ...opts, frameOutputs: opts.frameOutputs.forHistory(outputItems) };
   const items = frameDownloads(outputItems, opts);
   const result = await collectComfyOutputs(items, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({

@@ -161,6 +161,7 @@ export type ComfyPromptOptions = {
 };
 
 type FrameOutputs = {
+  forHistory?: (items: ComfyHistoryOutputItem[]) => FrameOutputs | undefined;
   primary: Set<string>;
   checked: Map<string, boolean>;
   requireMovie: boolean;
@@ -179,14 +180,13 @@ type FrameOutputs = {
 const gifName = /^(?:(?:save|export)[ _-]?(?:animated[ _-]?)?gif|gif[ _-]?(?:saver|writer|exporter))$/i;
 const movieName = /video|movie|mp4|webm|mkv/i;
 
-function outputKind(graph: Graph, node: ComfyNode, format: unknown): OutputKind | undefined {
+function outputKind(node: ComfyNode, format: unknown, temporary: boolean): OutputKind | undefined {
   const { class_type: name, inputs } = node;
   if (name === 'SaveLatent') return; // Intermediate samples never occupy a numbered media slot.
   if (name === 'SaveVideo' || name === 'SaveWEBM') return 'movie';
   if (name === 'SaveAnimatedWEBP' || name === 'SaveAnimatedPNG') return 'animation';
   const vhs = name === 'VHS_VideoCombine';
   if (!vhs && (/preview/i.test(name) || !/save|export|writer|output|sink|mux/i.test(name))) return;
-  const temporary = knownBoolean(graph, inputs.save_output) === false;
   const implicitGif = name === 'SaveAnimatedGIF' || (format == null && gifName.test(name));
   if (implicitGif || (typeof format === 'string' && /^(?:(?:image|video)\/)?gif$/i.test(format))) {
     return temporary ? 'temporaryGif' : 'gif';
@@ -205,30 +205,38 @@ function outputKind(graph: Graph, node: ComfyNode, format: unknown): OutputKind 
   return temporary ? 'temporaryMovie' : 'custom';
 }
 
-function* videoSavers(graph: Graph, literal: ReturnType<typeof frameLiterals>) {
+function* videoSavers(graph: Graph, literal: ReturnType<typeof frameLiterals>, history?: ComfyHistoryOutputItem[]) {
+  const previews = new Set(history?.filter(item => item.type === 'temp').flatMap(item => item.nodeIds ?? []));
+  const saved = new Set(history?.filter(item => item.type !== 'temp' && item.type !== 'input').flatMap(item => item.nodeIds ?? []));
   for (const [id, node] of Object.entries(graph)) {
     const format = literal(node.inputs.format);
-    const kind = outputKind(graph, node, format);
+    const destination = node.inputs.save_output;
+    const setting = knownBoolean(graph, destination);
+    const runtime = destination != null && setting === undefined;
+    // History settles runtime controls. In a temporary-only batch a missing
+    // runtime saver still owns its slot, even when it reported no files.
+    const temporary = setting === false || (runtime && !!history && !saved.has(id) && (previews.has(id) || !saved.size));
+    const kind = outputKind(node, format, temporary);
     if (!kind) continue;
     // A linked format or a generic exporter can produce either a GIF or a
     // movie. SaveVideo and SaveWEBM still need movies, even with a GIF preview.
     const custom = kind === 'generic' || kind === 'custom' || kind === 'temporaryMovie';
     const dynamic = format === undefined && (node.class_type === 'VHS_VideoCombine' ||
       (custom && (Array.isArray(node.inputs.format) || !movieName.test(node.class_type))));
-    yield { id, node, kind, dynamic };
+    yield { id, node, kind, dynamic, runtime, temporary };
   }
 }
 
 // Text workflows have no uploaded frames to trace. Only dedicated savers
 // declare what they will write. A generic output can also be a thumbnail.
-export function textVideoSavers(workflow: unknown) {
+export function textVideoSavers(workflow: unknown, history: ComfyHistoryOutputItem[]) {
   if (!isGraph(workflow)) return;
   const dynamicSavers = new Set<string>();
   const movieSavers = new Set<string>(), gifSavers = new Set<string>();
   const candidates: string[] = [];
   const genericSavers = new Set<string>();
   const temporaryMovies = new Set<string>(), temporaryGifs = new Set<string>();
-  for (const { id, kind, dynamic } of videoSavers(workflow, frameLiterals(workflow))) {
+  for (const { id, kind, dynamic } of videoSavers(workflow, frameLiterals(workflow), history)) {
     if (dynamic) dynamicSavers.add(id);
     candidates.push(id);
     if (kind === 'generic') genericSavers.add(id);
@@ -256,6 +264,9 @@ function dependencies(graph: Graph, node: ComfyNode) {
     // Exclude output filenames and control links from their dependency graph.
     const media = Object.entries(inputs).filter(([key]) => isFrameField(key, name) ||
       /^(?:(?:input|source)[ _-]?)?(?:videos?|movies?|clips?|(?:image[ _-]?)?batch|pixels)$/i.test(key));
+    // Some custom exporters use these names for a link, not a literal filename.
+    follow(inputs.input);
+    follow(inputs.image_sequence);
     if (media.length) connected.add({ class_type: name, inputs: Object.fromEntries(media) });
   }
   // Set iteration visits newly discovered nodes once, including in cycles.
@@ -274,15 +285,19 @@ function dependencies(graph: Graph, node: ComfyNode) {
   return connected;
 }
 
-function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs | undefined {
+function checkFrameInputs(graph: Graph, frames: VideoFrameInputs, history?: ComfyHistoryOutputItem[]): FrameOutputs | undefined {
   const literal = frameLiterals(graph);
   const groups = new Map<OutputKind, Map<string, string | undefined>>();
   const checked = new Map<string, boolean>();
   const savedPreviews = new Set<string>(), temporaryPreviews = new Set<string>();
   const dynamicSavers = new Set<string>();
-  for (const { id, node, kind, dynamic } of videoSavers(graph, literal)) {
+  let resolveDestination = false;
+  for (const { id, node, kind, dynamic, runtime, temporary } of videoSavers(graph, literal, history)) {
     const nodes = dependencies(graph, node);
-    if (!nodes.size) continue;
+    // An untraceable GIF cannot prove frame coverage, but dropping it before
+    // download would silently renumber the remaining companions.
+    if (!nodes.size && kind !== 'gif' && kind !== 'temporaryGif') continue;
+    if (runtime && !history) resolveDestination = true;
     if (dynamic) dynamicSavers.add(id);
     const missing = missingFrame(nodes, literal, frames);
     if (!groups.has(kind)) groups.set(kind, new Map());
@@ -292,7 +307,6 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     // downloaded GIF can still occupy a numbered slot. Its format may only
     // become known at runtime. Explicit GIF savers are tracked separately.
     if (missing && kind !== 'gif' && kind !== 'temporaryGif') {
-      const temporary = kind === 'temporaryMovie' || (kind === 'animation' && knownBoolean(graph, node.inputs.save_output) === false);
       (temporary ? temporaryPreviews : savedPreviews).add(id);
     }
   }
@@ -338,7 +352,8 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
         if (dynamicSavers.has(id)) temporaryMovies.add(id);
       }
     }
-    return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
+    const forHistory = resolveDestination ? (items: ComfyHistoryOutputItem[]) => checkFrameInputs(graph, frames, items) : undefined;
+    return { forHistory, primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
       dynamicSavers, savedPreviews, temporaryPreviews: gifOnly ? new Set() : temporaryPreviews,
       temporaryMovies, temporaryGifs };
   }

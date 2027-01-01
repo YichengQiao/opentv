@@ -14,7 +14,7 @@ function incompleteBatch() {
 // Track both so neither a missing node nor a failed transfer renumbers later takes.
 export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyPromptOptions, saved: ComfyHistoryOutputItem[]) {
   const sources = new Map<string, string[]>();
-  const text = frameOutputs ? undefined : textVideoSavers(workflow);
+  const text = frameOutputs ? undefined : textVideoSavers(workflow, saved);
   const savers = frameOutputs ?? text;
   const single = frameOutputs?.checked.size === 1 ? [...frameOutputs.primary] : text?.single;
   const pending = new Set(frameOutputs?.confirmThumbnails);
