@@ -112,6 +112,41 @@ test('the Node pool starts listed long files first and never runs live cases', t
   assert.match(readFileSync(join(box.cwd, 'artifacts/node.tap'), 'utf8'), /^# fail 0$/m);
 });
 
+test('the Node pool flags a file that exits successfully without a summary', t => {
+  const box = sandbox(t);
+  box.fixture('complete', '');
+  box.fixture('incomplete', 'process.exit(0);');
+  const result = box.run();
+  assert.equal(result.status, 0);
+  assert.match(result.stderr, /::warning::Incomplete Node test report: tests\/agents\/incomplete\.test\.ts/);
+  assert.doesNotMatch(result.stderr, /\/complete\.test\.ts/);
+});
+
+test('the Node pool reports completed cases and the last failure despite an open handle', t => {
+  const box = sandbox(t);
+  Object.assign(box.env, { OPENTV_TEST_FILE_TIMEOUT_MS: '10000' });
+  writeFileSync(join(box.cwd, 'tests/agents/bulk.test.ts'), `
+    import { test } from 'node:test';
+    import { appendFileSync } from 'node:fs';
+    setInterval(() => {}, 1000);
+    for (let i = 1; i <= 4000; i++) {
+      test('case-' + i, () => {
+        appendFileSync('completed', i + '\\n');
+        if (i === 4000) throw new Error('last case failed');
+      });
+    }
+  `);
+  const result = box.run();
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /Incomplete Node test report/);
+  const completed = readFileSync(join(box.cwd, 'completed'), 'utf8').trim().split('\n');
+  assert.equal(completed.length, 4000);
+  const tap = readFileSync(join(box.cwd, 'artifacts/node.tap'), 'utf8');
+  assert.match(tap, /^not ok \d+ - case-4000$/m);
+  const reported = Array.from(tap.matchAll(/^(?:not )?ok \d+ - case-(\d+)$/gm), match => match[1]);
+  assert.deepEqual(reported, completed);
+});
+
 test('a hung Node file is stopped and fails the run', t => {
   const box = sandbox(t);
   Object.assign(box.env, { OPENTV_TEST_FILE_TIMEOUT_MS: '2000' });
@@ -151,6 +186,35 @@ test('isolated retries report recovered files and never re-run healthy siblings'
   assert.equal(box.attempts('crash'), 2);
   assert.equal(box.attempts('healthy'), 1);
   assert.match(readFileSync(box.summary, 'utf8'), /FLAKY tests\/agents\/crash.test.ts/);
+});
+
+test('a browser worker reports the last crash and every result on the isolated retry', t => {
+  const box = sandbox(t);
+  Object.assign(box.env, { OPENTV_TEST_FILE_TIMEOUT_MS: '10000' });
+  writeFileSync(join(box.cwd, 'tests/agents/browser-bulk.test.ts'), `
+    // launchBrowser
+    import { test } from 'node:test';
+    import { appendFileSync, existsSync } from 'node:fs';
+    const first = !existsSync('browser-bulk');
+    appendFileSync('browser-bulk', 'x');
+    setInterval(() => {}, 1000);
+    for (let i = 1; i <= 4000; i++) {
+      test('case-' + i, () => {
+        if (first && i === 4000) throw new Error('Page crashed!');
+      });
+    }
+  `);
+  const result = box.run();
+  assert.equal(box.attempts('browser-bulk'), 2, 'the last failure should trigger one retry');
+  assert.equal(result.status, 0, result.stderr);
+  const expected = Array.from({ length: 4000 }, (_, index) => String(index + 1));
+  for (const group of ['browser', 'retry-0']) {
+    const tap = readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, group + '.tap'), 'utf8');
+    const ids = Array.from(tap.matchAll(/^(?:not )?ok \d+ - case-(\d+)$/gm), match => match[1]);
+    assert.deepEqual(ids, expected, group);
+    if (group === 'browser') assert.match(tap, /^not ok \d+ - case-4000$/m);
+    else assert.match(tap, /^ok \d+ - case-4000$/m);
+  }
 });
 
 test('persistent startup failures stop after one retry, assertions and selector timeouts get none', t => {
@@ -198,4 +262,170 @@ test('offline artifacts distinguish recovered retries from persistent failures a
   assert.equal(box.run().status, 0);
   assert.deepEqual(report().recovered, []);
   assert.deepEqual(report().persistent, []);
+});
+
+for (const sibling of ['none', 'passing', 'crashing']) {
+  for (const withArtifacts of [true, false]) {
+    test(`a browser file that exits early on its first run fails the run (sibling: ${sibling}, artifacts: ${withArtifacts})`, t => {
+      const box = sandbox(t);
+      if (!withArtifacts) Reflect.deleteProperty(box.env, 'OPENTV_TEST_ARTIFACTS');
+      box.fixture('early', '/* launchBrowser */ process.exit(0);');
+      if (sibling === 'passing') box.fixture('sibling', '/* launchBrowser */');
+      if (sibling === 'crashing') box.fixture('sibling', '/* launchBrowser */ if (first) throw new Error("Page crashed!");');
+      const result = box.run();
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stderr, /^Incomplete browser report \(missing successful file summary\): tests\/agents\/early\.test\.ts$/m);
+      assert.equal(box.attempts('early'), 1);
+      if (sibling !== 'none') assert.equal(box.attempts('sibling'), sibling === 'crashing' ? 2 : 1);
+    });
+  }
+}
+
+test('a browser batch with only skipped cases in one file is complete', t => {
+  const box = sandbox(t);
+  box.fixture('healthy', '/* launchBrowser */');
+  writeFileSync(join(box.cwd, 'tests/agents/skipped.test.ts'),
+    `import { test } from 'node:test'; test('launchBrowser', { skip: true }, () => {});`);
+  const result = box.run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stderr, /Incomplete/);
+});
+
+test('an incomplete browser retry keeps the original failure visible with and without artifacts', t => {
+  for (const withArtifacts of [true, false]) {
+    const box = sandbox(t);
+    if (!withArtifacts) Reflect.deleteProperty(box.env, 'OPENTV_TEST_ARTIFACTS');
+    writeFileSync(join(box.cwd, 'tests/agents/incomplete-retry.test.ts'), `
+      // launchBrowser
+      import { test } from 'node:test';
+      import { appendFileSync, existsSync } from 'node:fs';
+      const first = !existsSync('incomplete-retry');
+      appendFileSync('incomplete-retry', 'x');
+      for (let i = 1; i <= 40; i++) {
+        test('case-' + i, () => {
+          if (first) {
+            if (i === 40) throw new Error('Page crashed!');
+            return;
+          }
+          if (i === 21) process.exit(0);
+          appendFileSync('retry-completed', i + '\\n');
+        });
+      }
+    `);
+    const result = box.run();
+    const completed = readFileSync(join(box.cwd, 'retry-completed'), 'utf8').trim().split('\n');
+    assert.deepEqual(completed, Array.from({ length: 20 }, (_, i) => String(i + 1)));
+    assert.equal(box.attempts('incomplete-retry'), 2, result.stdout + result.stderr);
+    assert.equal(result.status, 1, `expected failure (withArtifacts=${withArtifacts}):\n${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /Page crashed!/);
+    assert.match(result.stderr, /Incomplete retry-0 report.*tests\/agents\/incomplete-retry\.test\.ts/);
+    if (existsSync(box.summary)) {
+      assert.doesNotMatch(readFileSync(box.summary, 'utf8'), /FLAKY tests\/agents\/incomplete-retry\.test\.ts/);
+    }
+    if (withArtifacts) {
+      const browserTap = readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'browser.tap'), 'utf8');
+      assert.match(browserTap, /^not ok \d+ - case-40$/m);
+      const flaky = JSON.parse(readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'flaky-events.json'), 'utf8'));
+      assert.deepEqual(flaky.recovered, []);
+      assert.deepEqual(flaky.persistent, ['tests/agents/incomplete-retry.test.ts']);
+    }
+  }
+});
+
+test('an async early-exit retry with streamed passes still fails and does not recover', t => {
+  const box = sandbox(t);
+  writeFileSync(join(box.cwd, 'tests/agents/async-early-exit.test.ts'), `
+    // launchBrowser
+    import { test } from 'node:test';
+    import { appendFileSync, existsSync } from 'node:fs';
+    const first = !existsSync('async-early-exit');
+    appendFileSync('async-early-exit', 'x');
+    for (let i = 1; i <= 40; i++) {
+      test('case-' + i, async () => {
+        if (first) {
+          if (i === 40) throw new Error('Page crashed!');
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 5));
+        if (i === 21) process.exit(0);
+        appendFileSync('retry-completed', i + '\\n');
+      });
+    }
+  `);
+  const result = box.run();
+  const completed = readFileSync(join(box.cwd, 'retry-completed'), 'utf8').trim().split('\n');
+  assert.deepEqual(completed, Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  assert.equal(box.attempts('async-early-exit'), 2, result.stdout + result.stderr);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /Page crashed!/);
+  assert.match(result.stderr, /Incomplete retry-0 report.*tests\/agents\/async-early-exit\.test\.ts/);
+  if (existsSync(box.summary)) {
+    assert.doesNotMatch(readFileSync(box.summary, 'utf8'), /FLAKY tests\/agents\/async-early-exit\.test\.ts/);
+  }
+  const flaky = JSON.parse(readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'flaky-events.json'), 'utf8'));
+  assert.deepEqual(flaky.recovered, []);
+  assert.deepEqual(flaky.persistent, ['tests/agents/async-early-exit.test.ts']);
+});
+
+test('a genuinely complete 40-case browser retry still recovers with and without artifacts', t => {
+  for (const withArtifacts of [true, false]) {
+    const box = sandbox(t);
+    if (!withArtifacts) Reflect.deleteProperty(box.env, 'OPENTV_TEST_ARTIFACTS');
+    writeFileSync(join(box.cwd, 'tests/agents/complete-retry.test.ts'), `
+      // launchBrowser
+      import { test } from 'node:test';
+      import { appendFileSync, existsSync } from 'node:fs';
+      const first = !existsSync('complete-retry');
+      appendFileSync('complete-retry', 'x');
+      setInterval(() => {}, 1000);
+      for (let i = 1; i <= 40; i++) {
+        test('case-' + i, () => {
+          if (first && i === 40) throw new Error('Page crashed!');
+          if (!first) appendFileSync('retry-completed', i + '\\n');
+        });
+      }
+    `);
+    const result = box.run();
+    const expected = Array.from({ length: 40 }, (_, i) => String(i + 1));
+    const completed = readFileSync(join(box.cwd, 'retry-completed'), 'utf8').trim().split('\n');
+    assert.deepEqual(completed, expected);
+    assert.equal(box.attempts('complete-retry'), 2, result.stdout + result.stderr);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stderr, /Incomplete retry-0 report/);
+    assert.match(readFileSync(box.summary, 'utf8'), /FLAKY tests\/agents\/complete-retry\.test\.ts/);
+    if (withArtifacts) {
+      const retryTap = readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'retry-0.tap'), 'utf8');
+      const reported = Array.from(retryTap.matchAll(/^ok \d+ - case-(\d+)$/gm), match => match[1]);
+      assert.deepEqual(reported, expected);
+      const flaky = JSON.parse(readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'flaky-events.json'), 'utf8'));
+      assert.deepEqual(flaky.recovered, ['tests/agents/complete-retry.test.ts']);
+      assert.deepEqual(flaky.persistent, []);
+    }
+  }
+});
+
+test('mixed retries mark only complete retries as recovered and keep incomplete retries persistent', t => {
+  const box = sandbox(t);
+  box.fixture('recovers', '/* launchBrowser */ if (first) throw new Error("Page crashed!");');
+  writeFileSync(join(box.cwd, 'tests/agents/exits-early.test.ts'), `
+    // launchBrowser
+    import { test } from 'node:test';
+    import { appendFileSync, existsSync } from 'node:fs';
+    const first = !existsSync('exits-early');
+    appendFileSync('exits-early', 'x');
+    test('case-1', () => {
+      if (first) throw new Error('Target crashed');
+      process.exit(0);
+    });
+  `);
+  const result = box.run();
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(box.attempts('recovers'), 2);
+  assert.equal(box.attempts('exits-early'), 2);
+  const summary = readFileSync(box.summary, 'utf8');
+  assert.match(summary, /FLAKY tests\/agents\/recovers\.test\.ts/);
+  assert.doesNotMatch(summary, /FLAKY tests\/agents\/exits-early\.test\.ts/);
+  const flaky = JSON.parse(readFileSync(join(box.env.OPENTV_TEST_ARTIFACTS, 'flaky-events.json'), 'utf8'));
+  assert.deepEqual(flaky.recovered, ['tests/agents/recovers.test.ts']);
+  assert.deepEqual(flaky.persistent, ['tests/agents/exits-early.test.ts']);
 });

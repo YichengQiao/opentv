@@ -1,3 +1,4 @@
+import { knownFailure } from './errors.ts';
 import { hash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ModelDescriptor, ModelModality } from '../../shared/types.ts';
@@ -125,7 +126,7 @@ export async function generateWaveSpeedMedia(opts: {
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: opts.signal ?? AbortSignal.timeout(90_000),
+    signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),
   });
   const submitJson = (await submitRes.json().catch(() => null)) as { code?: number; data?: any; message?: string } | null;
   if (!submitRes.ok || (submitJson?.code !== undefined && String(submitJson.code) !== '200')) {
@@ -143,13 +144,13 @@ export async function generateWaveSpeedMedia(opts: {
       return { urls, predictionId: taskId };
     }
     if (['failed', 'cancelled', 'canceled', 'timeout', 'deleted'].includes(String(data?.status))) {
-      throw new Error(`WaveSpeed generation ${data?.status}`);
+      throw knownFailure(new Error(`WaveSpeed generation ${data?.status}`), 'upstream_task_failed');
     }
     opts.signal?.throwIfAborted();
     await delay(opts.modality === 'video' ? 4_000 : 2_000, undefined, { signal: opts.signal });
     const pollRes = await fetch(`${baseUrl}/api/v3/predictions/${encodeURIComponent(taskId)}/result`, {
       headers: waveHeaders(opts.apiKey),
-      signal: opts.signal ?? AbortSignal.timeout(30_000),
+      signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
     });
     if (!pollRes.ok) {
       if (pollRes.status >= 500 || pollRes.status === 429) continue;

@@ -185,14 +185,16 @@ export function textVideoSavers(workflow: unknown) {
   const literal = frameLiterals(workflow);
   const movieSavers = new Set<string>(), gifSavers = new Set<string>();
   const candidates: string[] = [];
+  let hasGeneric = false;
   for (const [id, node] of Object.entries(workflow)) {
     const kind = outputKind(workflow, node, literal);
     if (!kind) continue;
     candidates.push(id);
+    if (kind === 'generic') hasGeneric = true;
     if (kind === 'gif') gifSavers.add(id);
     if (kind === 'movie' || kind === 'custom') movieSavers.add(id);
   }
-  return { movieSavers, gifSavers, single: candidates.length === 1 ? candidates : undefined };
+  return { movieSavers, gifSavers, hasGeneric, single: candidates.length === 1 ? candidates : undefined };
 }
 
 function dependencies(graph: Graph, node: ComfyNode) {
@@ -366,6 +368,31 @@ function bind(value: unknown, vars: Record<string, string | number>): unknown {
   return value.replace(placeholder, (token, name) => Object.hasOwn(vars, name) ? String(vars[name]) : token);
 }
 
+function requireImageInputs(graph: Graph, setting: string, referenceCount: number) {
+  const imageSlots = new Set<string>();
+  for (const { inputs } of Object.values(graph)) {
+    // LoadImage uses "image". Custom nodes can take a ref or a list of refs directly.
+    for (const [key, value] of Object.entries(inputs)) {
+      if (!/^(?:images?|refs?|references?|ref(?:erence)?_images?)(?:_?\d+)?$/i.test(key)) continue;
+      // Inspect ComfyUI literals without changing the wrapper or annotation used by bind().
+      const literal = isRecord(value) ? value.__value__ : value;
+      const items = Array.isArray(literal) ? literal : [literal];
+      // ComfyUI links are [nodeId, outputIndex], not lists of uploaded files.
+      if (items.every(item => typeof item === 'string')) {
+        for (const item of items) {
+          imageSlots.add(item.endsWith('[input]') ? item.slice(0, -'[input]'.length).trimEnd() : item);
+        }
+      }
+    }
+  }
+  for (let i = 1; i <= referenceCount; i++) {
+    const slot = '{{REF_IMAGE_' + i + '}}';
+    if (!imageSlots.has(slot)) {
+      throw new NodeValidationError(`${setting} needs ${slot} in an image input. Number slots from {{REF_IMAGE_1}} without gaps.`);
+    }
+  }
+}
+
 export async function prepareComfyVideoWorkflow(
   spec: string | undefined, referenceCount: number,
   // Preflight only needs to parse the graph. Dispatch supplies the actual numeric inputs.
@@ -391,6 +418,7 @@ export async function prepareComfyVideoWorkflow(
       const code = hasGap || referenceCount > slots.length ? 'video_ref_slot_limit' : 'video_ref_unfilled_slots';
       throw new NodeValidationError(validationMessage(code, 'en-US'), code);
     }
+    requireImageInputs(graph, 'OPENTV_LOCAL_H3_WORKFLOW', referenceCount);
   }
   // Keep the checked graph in memory until the server assigns the upload names.
   const build = (vars: Record<string, string>, references: string[]) => {
@@ -418,6 +446,7 @@ export async function prepareComfyImageWorkflow(
     if (referenceCount && (!slots.length || hasGap)) {
       throw new NodeValidationError(`${setting} needs image slots numbered from {{REF_IMAGE_1}} without gaps.`);
     }
+    if (referenceCount) requireImageInputs(graph, setting, slots.length);
     // Only a valid edit graph may fall back when the optional character images do not fit.
     if (optionalCount && slots.length !== referenceCount) {
       referenceCount = directCount;

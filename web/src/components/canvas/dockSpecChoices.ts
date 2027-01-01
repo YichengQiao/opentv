@@ -52,3 +52,21 @@ export function reconcileDockSelection(node: SpecNode, model?: ModelDescriptor, 
   }
   return patch;
 }
+
+/**
+ * Preserve saved video mode and aspect ratio for pricing estimates so the dock
+ * matches executor.ts (inherited project ratios such as 2.39:1 and unset or
+ * blank preset modes), while keeping resolved defaults for missing
+ * resolution and duration.
+ */
+export function dockEstimateNode(node: CanvasNode, effectiveSpecNode: CanvasNode): CanvasNode {
+  if (node.type !== 'video') return effectiveSpecNode;
+  return {
+    ...effectiveSpecNode,
+    data: {
+      ...effectiveSpecNode.data,
+      mode: node.data.mode,
+      aspectRatio: node.data.aspectRatio,
+    },
+  };
+}

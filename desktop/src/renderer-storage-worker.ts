@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { readFile, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_OPENTV_PORT } from '../../shared/ports.ts';
+import { tableEntries } from './leveldb-table.ts';
 
 // Electron has no API to list localStorage origins. On a first upgrade or after a downgrade,
 // look for loopback port hints in Chromium's Local Storage keys. Never open
@@ -21,19 +22,27 @@ async function legacyPorts(profile: string, preferred: number) {
   const modified = new Map<string, number>();
   const configured = String(preferred);
   if (preferred > 0 && preferred <= 65535) modified.set(configured, 0);
+  const scan = (data: string) => {
+    const hints = /(?:META:|_)http:\/\/127\.0\.0\.1:([1-9]\d{0,4})(?:\x00|[\x0a-\x14]\x08([\x80-\xff]{7}[\x01-\x7f]))/g;
+    for (const [, port, time] of data.matchAll(hints)) {
+      if (Number(port) > 65535) continue;
+      let stamp = 0;
+      if (time) for (let i = time.length - 1; i >= 0; i--) stamp = stamp * 128 + (time.charCodeAt(i) & 127);
+      modified.set(port, Math.max(stamp, modified.get(port) ?? 0));
+    }
+  };
   for (const file of files.filter(f => /^\d+\.(log|ldb)$/.test(f))) {
     let tail = '';
     try {
       for await (const chunk of createReadStream(path.join(dir, file), { encoding: 'latin1' })) {
         const data = tail + chunk;
-        const hints = /(?:META:|_)http:\/\/127\.0\.0\.1:([1-9]\d{0,4})(?:\x00|[\x0a-\x14]\x08([\x80-\xff]{7}[\x01-\x7f]))/g;
-        for (const [, port, time] of data.matchAll(hints)) {
-          if (Number(port) > 65535) continue;
-          let stamp = 0;
-          if (time) for (let i = time.length - 1; i >= 0; i--) stamp = stamp * 128 + (time.charCodeAt(i) & 127);
-          modified.set(port, Math.max(stamp, modified.get(port) ?? 0));
-        }
+        scan(data);
         tail = data.slice(-48);
+      }
+      if (file.endsWith('.log')) continue;
+      // Restore the length-prefixed form that the log uses, so one pattern reads both.
+      for (const [key, value] of tableEntries(await readFile(path.join(dir, file)))) {
+        scan(key.toString('latin1') + String.fromCharCode(value.length) + value.toString('latin1', 0, 24));
       }
     } catch {
       // fail-open: a locked or retired file must not discard other hints or block startup.
@@ -59,6 +68,26 @@ async function request(port: string, script?: string, flush = false) {
 }
 
 const homeDraft = 'od.opentv.v1.homeDraft';
+
+// Only rewrite records in the format written by localPreferences. Ambiguous
+// or unreadable entries must remain recoverable on their original port.
+function readDrafts(value: string) {
+  try {
+    const entries = JSON.parse(value);
+    if (!Array.isArray(entries)) return;
+    const drafts = new Map<string, string>();
+    for (const entry of entries) {
+      if (!Array.isArray(entry) || entry.length !== 2) return;
+      const [key, text] = entry;
+      if (typeof key !== 'string' || !key.startsWith('homeDraft.') || typeof text !== 'string' || drafts.has(key)) return;
+      drafts.set(key, text);
+    }
+    return drafts;
+  } catch {
+    // fail-open: skip cleanup so the unreadable record stays on its original port.
+    return undefined;
+  }
+}
 
 // 0.1.3 never touched renderer-port. Its version-specific compile cache is
 // recreated on downgrade (old versions are pruned after a successful launch).
@@ -114,23 +143,23 @@ async function migrate({ profile, port: target, hadStorage, preferred }: Input) 
   if (!ports.size && !draft) return save('v2:' + target);
   const read = (port: string): Promise<[string, string][]> => request(port, 'Object.entries(localStorage)');
   const values = new Map<string, string>(known ? [] : await read(target));
-  const selectedTime = new Map<string, number>();
   const sources = [];
-  for (const [port, stamp] of ports) {
+  const partial = new Map<string, [string, string][]>();
+  for (const port of ports.keys()) {
     const entries = await read(port);
     if (!entries.length) continue;
     let conflict = false;
     for (const [key, value] of entries) {
       if (!values.has(key)) {
         values.set(key, value);
-        selectedTime.set(key, stamp);
-      } else if (values.get(key) !== value && (!stamp || (selectedTime.get(key) ?? 0) <= stamp)) {
-        // Priority chooses what to display, but only a strictly newer
-        // timestamp permits discarding a different value on another port.
+      } else if (values.get(key) !== value) {
+        // Origin timestamps rank ports, but cannot date individual drafts.
+        // Retire only sources whose entire contents reached the target.
         conflict = true;
       }
     }
     if (!conflict) sources.push(port);
+    else partial.set(port, entries);
   }
   // The signed-out composer stores an empty string on clear. Fill a gap only
   // after the active keys have been applied. Never retire the downgrade origin:
@@ -159,6 +188,34 @@ async function migrate({ profile, port: target, hadStorage, preferred }: Input) 
       if (!values.has(key)) localStorage.removeItem(key);
     }
   }`, true);
+  // Before committing the marker, remove verified duplicates from retained
+  // origins. Otherwise reusing one can resurrect a key later deleted on target.
+  if (partial.size) {
+    const saved = new Map(await read(target));
+    for (const [port, entries] of partial) {
+      const cleanup: [string, string, string | null][] = [];
+      for (const [key, value] of entries) {
+        const targetValue = saved.get(key);
+        if (targetValue === value) {
+          cleanup.push([key, value, null]);
+        } else if (key === homeDraft + 's' && targetValue) {
+          const source = readDrafts(value);
+          const destination = readDrafts(targetValue);
+          if (!source || !destination) continue;
+          const remaining = [...source].filter(([slot, text]) => destination.get(slot) !== text);
+          if (remaining.length < source.size) cleanup.push([key, value, remaining.length ? JSON.stringify(remaining) : null]);
+        }
+      }
+      if (!cleanup.length) continue;
+      await request(port, `{
+        for (const [key, value, remaining] of ${JSON.stringify(cleanup)}) {
+          if (localStorage.getItem(key) !== value) continue;
+          if (remaining === null) localStorage.removeItem(key);
+          else localStorage.setItem(key, remaining);
+        }
+      }`, true);
+    }
+  }
   if (sources.length) await save(['v2', target, ...sources].join(':'));
   await retire(target, sources);
 }

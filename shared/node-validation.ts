@@ -1,6 +1,6 @@
 import { upscaleInputIssue, videoUpscaleProtocol } from './video-upscale.ts';
-import { workflowLevels, referencePlan, withReferenceDependencies, assetEntryKey, isFramePort, upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
-export { upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
+import { canvasMediaInputs, lockedReferenceImages, workflowLevels, referencePlan, withReferenceDependencies, assetEntryKey, isFramePort, upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
+export { canvasMediaInputs, upstreamTextParts, connectedImageAssets, referenceRoleConflict } from './canvas-inputs.ts';
 import { referenceImageIssue, referenceIssue, referenceLinkIssue, referenceProtocol, unsupportedReferenceOptions, validReferenceLinks } from './video-references.ts';
 import singleImage from './single-reference-image.json' with { type: 'json' };
 import referenceLinkCopy from './reference-link-copy.json' with { type: 'json' };
@@ -8,7 +8,9 @@ import videoErrorCopy from './video-error-copy.json' with { type: 'json' };
 import { compatibleVideoModel, isCompatibleVideoEdit, matchMedia, missingCompatibleVideo } from './media-model.ts';
 import { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
 export { explicitFrameIssue, resolveFirstLastFrameEntries } from './video-frames.ts';
-import { canvasFrameIssue, plannedInputPaths } from './video-frames.ts';
+import { consistencyCharacterAmbiguityIssue, entitiesForId, hasConsistencyPrompt } from './entity-references.ts';
+import characterAmbiguityCopy from './character-ambiguity-copy.json' with { type: 'json' };
+import { canvasFrameIssue } from './video-frames.ts';
 import { BRAND } from './brand.ts';
 import { canvasPortMode, getNodeOutputPorts } from './canvas-ports.ts';
 import { hasAnySelectedPreset } from './node-presets.ts';
@@ -19,7 +21,7 @@ import { atlasUpscalerForNode, findCuratedModel, resolveModelAlias, validUpscale
 import {
   collectCanvasMediaRefs, getOrderedIncomingEntries, isWorkflowSource,
   isLocalRelativeMediaPath, mediaBaseName, mediaHealthKey,
-  type ConsumedMediaRef, type MediaHealthMap, type MediaInputDiagnostic, type MediaInputInvalidReason, type MediaInputKind,
+  type ConsumedMediaRef, type MediaHealthMap, type MediaHealthSource, type MediaInputDiagnostic, type MediaInputInvalidReason, type MediaInputKind,
 } from './media-refs.ts';
 import type { AssetRef, AssetRole, CanvasDocument, CanvasNode, CanvasNodeData, ModelDescriptor, NodeType, StoryEntity } from './types.ts';
 
@@ -82,7 +84,8 @@ export type NodeValidationReasonCode =
   | 'media_input_cross_project'
   | 'media_input_missing'
   | 'media_input_empty'
-  | 'media_input_corrupt';
+  | 'media_input_corrupt'
+  | 'consistency_character_ambiguous';
 
 export interface NodeValidationIssue {
   code: NodeValidationReasonCode;
@@ -252,6 +255,10 @@ const VALIDATION_MESSAGES: Record<
   media_input_corrupt: {
     zh: '上游输入素材已损坏或无法解码，请替换为有效素材后重试。',
     en: 'An upstream input media file is corrupted or unreadable. Replace it with a valid file before running.',
+  },
+  consistency_character_ambiguous: {
+    zh: characterAmbiguityCopy.zh.base,
+    en: characterAmbiguityCopy.en.base,
   },
 };
 
@@ -904,30 +911,6 @@ function hasAnyVisualPreset(node: CanvasNode): boolean {
   return hasAnySelectedPreset(node.data.presets);
 }
 
-function hasConsistencyPrompt(
-  canvas: CanvasDocument | undefined,
-  node: CanvasNode,
-  entities?: readonly StoryEntity[],
-): boolean {
-  const lock = canvas?.consistencyLock;
-  if (!lock?.locked || (node.type !== 'image' && node.type !== 'video')) {
-    return false;
-  }
-  if (lock.stylePrompt?.trim() || lock.styleId || lock.paletteId) {
-    return true;
-  }
-  const characterIds = lock.characterIds ?? [];
-  if (characterIds.length === 0) return false;
-  if (!entities) return true;
-  const entityById = new Map(entities.map((entity) => [entity.id, entity]));
-  return characterIds.some((charId) => {
-    const entity = entityById.get(charId);
-    if (entity) return Boolean(entity.visualPrompt?.trim());
-    // Non-entity IDs may reference a MaterialPreset character snippet.
-    return true;
-  });
-}
-
 export function audioGenerationPrompt(node: CanvasNode, canvas?: CanvasDocument, combinedPrompt?: string): string {
   const dialogue = explicitAudioDialogue(node.data);
   if (dialogue) return dialogue.trim();
@@ -1008,10 +991,7 @@ export function collectConsumedNodeMediaRefs(
   const effectiveNode = applyNodeOverrides(node, options.overrides);
   if (!['image', 'video', 'editor'].includes(effectiveNode.type)) return [];
 
-  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
-  if (canvas && effectiveNode.type === 'image' && options.editImagesOnly) {
-    incomingEntries.sort((a, b) => canvas.nodes.indexOf(a.source) - canvas.nodes.indexOf(b.source));
-  }
+  const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id, options.editImagesOnly ? effectiveNode.type : undefined);
   const planned = options.plannedUpstreamNodeIds;
   const imageEntries: Array<{
     key: string;
@@ -1114,25 +1094,24 @@ export function collectConsumedNodeMediaRefs(
   const consistencyImageEntries: Array<{ key: string; sourceProjectId?: string; label: string }> = [];
   const lock = canvas?.consistencyLock;
   if (lock?.locked && (effectiveNode.type === 'image' || effectiveNode.type === 'video')) {
-    const entitiesById = new Map((options.entities ?? []).map((e) => [e.id, e]));
     const nodesById = new Map((canvas?.nodes ?? []).map((n) => [n.id, n]));
     for (const charId of lock.characterIds ?? []) {
-      const entity = entitiesById.get(charId);
-      if (!entity) continue;
-      if (entity.refAssetPath && isLocalRelativeMediaPath(entity.refAssetPath)) {
-        consistencyImageEntries.push({
-          key: entity.refAssetPath.trim(),
-          label: entity.name?.trim() || mediaBaseName(entity.refAssetPath),
-        });
-      }
-      if (entity.refNodeId && !planned?.has(entity.refNodeId)) {
-        const refNode = nodesById.get(entity.refNodeId);
-        for (const out of refNode?.data?.outputAssets ?? []) {
-          if (out.kind === 'image' && assetEntryKey(out)) {
-            consistencyImageEntries.push({
-              key: assetEntryKey(out),
-              sourceProjectId: out.sourceProjectId, label: refLabel(out),
-            });
+      for (const { entity } of entitiesForId(options.entities, charId, canvas?.id, effectiveNode.id)) {
+        if (entity.refAssetPath && isLocalRelativeMediaPath(entity.refAssetPath)) {
+          consistencyImageEntries.push({
+            key: entity.refAssetPath.trim(),
+            label: entity.name?.trim() || mediaBaseName(entity.refAssetPath),
+          });
+        }
+        if (entity.refNodeId && !planned?.has(entity.refNodeId)) {
+          const refNode = nodesById.get(entity.refNodeId);
+          for (const out of refNode?.data?.outputAssets ?? []) {
+            if (out.kind === 'image' && assetEntryKey(out)) {
+              consistencyImageEntries.push({
+                key: assetEntryKey(out),
+                sourceProjectId: out.sourceProjectId, label: refLabel(out),
+              });
+            }
           }
         }
       }
@@ -1224,7 +1203,7 @@ interface NodeValidationOptions {
   entities?: readonly StoryEntity[];
   models?: readonly ModelDescriptor[];
   completeCatalog?: boolean;
-  mediaHealth?: MediaHealthMap;
+  mediaHealth?: MediaHealthSource;
 }
 
 export function validateCanvasNodeMediaHealth(
@@ -1245,7 +1224,7 @@ export function validateCanvasNodeMediaHealth(
 
   const invalid: MediaInputDiagnostic[] = [];
   for (const ref of consumed) {
-    const diag = health[mediaHealthKey(ref.kind, ref.relativePath)];
+    const diag = typeof health === 'function' ? health(ref) : health[mediaHealthKey(ref.kind, ref.relativePath)];
     if (diag) {
       invalid.push({
         ...diag,
@@ -1265,93 +1244,6 @@ export function validateCanvasNodeMediaHealth(
   };
 }
 
-export function canvasMediaInputs(
-  effectiveNode: CanvasNode,
-  incomingEntries: ReturnType<typeof getOrderedIncomingEntries>,
-  planned?: ReadonlySet<string>,
-) {
-  const imageEntries: Array<{ key: string; role?: AssetRole; targetHandle?: string }> = [];
-  const seenVideoKeys = new Set<string>();
-  const seenAudioKeys = new Set<string>();
-  let directVideoCount = 0;
-  let directAudioCount = 0;
-
-  for (const { edge, source: up } of incomingEntries) {
-    if (!up?.data) continue;
-    const targetHandle = edge.targetHandle?.trim() || undefined;
-    const willRunUpstream = Boolean(planned?.has(up.id));
-    const imageAssets = connectedImageAssets(up, effectiveNode.type, targetHandle);
-    if (imageAssets) {
-      if (willRunUpstream) {
-        for (const key of plannedInputPaths(effectiveNode, up)) imageEntries.push({ key, targetHandle });
-      } else {
-        for (const ref of imageAssets) {
-          if (ref.kind !== 'image' || !assetEntryKey(ref)) continue;
-          imageEntries.push({ key: assetEntryKey(ref), role: ref.role, targetHandle });
-        }
-      }
-    }
-    if (up.type === 'video' || up.type === 'editor') {
-      if (willRunUpstream) {
-        const key = `__planned_video__:${up.id}`;
-        if (!seenVideoKeys.has(key)) {
-          seenVideoKeys.add(key);
-          directVideoCount += 1;
-        }
-      } else {
-        const refs = (
-          up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? []
-        ).filter((r) => r.kind === 'video' && Boolean(assetEntryKey(r)));
-        for (const ref of refs) {
-          const key = `${up.id}:${ref.id}:${ref.relativePath}`;
-          if (!seenVideoKeys.has(key)) {
-            seenVideoKeys.add(key);
-            directVideoCount += 1;
-          }
-        }
-      }
-    }
-    if (up.type === 'audio') {
-      if (willRunUpstream) {
-        const key = `__planned_audio__:${up.id}`;
-        if (!seenAudioKeys.has(key)) {
-          seenAudioKeys.add(key);
-          directAudioCount += 1;
-        }
-      } else {
-        const refs = (
-          up.data.outputAssets?.length
-            ? up.data.outputAssets
-            : up.data.inputAssets ?? []
-        ).filter((r) => r.kind === 'audio' && Boolean(assetEntryKey(r)));
-        for (const ref of refs) {
-          const key = `${up.id}:${ref.id}:${ref.relativePath}`;
-          if (!seenAudioKeys.has(key)) {
-            seenAudioKeys.add(key);
-            directAudioCount += 1;
-          }
-        }
-      }
-    }
-  }
-
-  for (const ownRef of effectiveNode.data.inputAssets ?? []) {
-    const key = assetEntryKey(ownRef);
-    if (!key) continue;
-    if (ownRef.kind === 'image') {
-      imageEntries.push({ key, role: ownRef.role });
-    } else if (ownRef.kind === 'video') {
-      directVideoCount += 1;
-    } else if (ownRef.kind === 'audio') {
-      directAudioCount += 1;
-    }
-  }
-
-  return { imageEntries, directVideoCount, directAudioCount };
-}
-
 export function validateCanvasNodeInputs(
   canvas: CanvasDocument | undefined,
   node: CanvasNode,
@@ -1360,11 +1252,15 @@ export function validateCanvasNodeInputs(
   const effectiveNode = applyNodeOverrides(node, options.overrides);
   const conflict = lipsyncInputConflict(canvas, effectiveNode, options.locale, options.plannedUpstreamNodeIds);
   if (conflict) return conflict;
+  const ambiguousCharacter = consistencyCharacterAmbiguityIssue(
+    canvas, effectiveNode, options.entities, options.locale ?? 'zh-CN',
+  );
+  if (ambiguousCharacter) return ambiguousCharacter;
 
   const incomingEntries = getOrderedIncomingEntries(canvas, effectiveNode.id);
   const planned = options.plannedUpstreamNodeIds;
 
-  const promptParts = upstreamTextParts(incomingEntries, planned);
+  const promptParts = upstreamTextParts(incomingEntries, planned, effectiveNode.type, canvas);
   if (effectiveNode.data.prompt?.trim()) promptParts.unshift(effectiveNode.data.prompt.trim());
 
   const { imageEntries, directVideoCount, directAudioCount } = canvasMediaInputs(effectiveNode, incomingEntries, planned);
@@ -1438,13 +1334,59 @@ export function formatWorkflowValidationIssue(
   };
 }
 
+function readsSheets(canvas: CanvasDocument, node: CanvasNode, scheduled: ReadonlySet<string>) {
+  if (node.type === 'image') return normalizeImageMode(node.data.mode, node.data.model) !== 'upscale';
+  if (node.type !== 'video') return false;
+  const direct = canvasMediaInputs(node, getOrderedIncomingEntries(canvas, node.id), scheduled);
+  const mode = resolveCanvasVideoMode(canvas, node, direct.imageEntries.length > 0);
+  return mode === 'image-to-video' || mode === 'reference-to-video' || mode === 'video-to-video';
+}
+
+// Preserve the topological order, including the order between sheets that read
+// one another. A reader before a sheet sees its saved version. A reader after
+// it waits for the new version, but a failed sheet isn't a failed wire.
+export function scheduleWorkflow(canvas: CanvasDocument, nodes: CanvasNode[], entities?: readonly StoryEntity[]) {
+  const levels = workflowLevels(canvas, nodes);
+  if (!levels) return;
+  const scheduled = new Set(nodes.map(node => node.id));
+  const sheets = new Set(lockedReferenceImages(canvas, entities).map(n => n.id).filter(id => scheduled.has(id)));
+  const references = new Map<string, string[]>();
+  if (!sheets.size) return { levels, references };
+  const earlier = new Set<string>();
+  const ordered = levels.flatMap(level => {
+    const groups: CanvasNode[][] = [[]];
+    let readers = false;
+    for (const node of level) {
+      const reads = readsSheets(canvas, node, scheduled);
+      if (reads) {
+        const refs = lockedReferenceImages(canvas, entities, node.id).filter(n => earlier.has(n.id));
+        if (refs.length) references.set(node.id, refs.map(n => n.id));
+      }
+      if (sheets.has(node.id)) {
+        earlier.add(node.id);
+        if (readers) groups.push([]);
+        groups.at(-1)!.push(node);
+        groups.push([]);
+        readers = false;
+      } else if (reads) {
+        groups.at(-1)!.push(node);
+        readers = true;
+      } else {
+        groups[0].push(node);
+      }
+    }
+    return groups.filter(group => group.length);
+  });
+  return { levels: ordered, references };
+}
+
 export function* workflowInputIssues(
   canvas: CanvasDocument | undefined,
   nodeIds?: readonly string[],
   locale: NodeValidationLocale = 'zh-CN',
   entities?: readonly StoryEntity[],
   models?: readonly ModelDescriptor[],
-  mediaHealth?: MediaHealthMap,
+  mediaHealth?: MediaHealthSource,
   recovering?: ReadonlyMap<string, string>,
 ) {
   if (!canvas) return;
@@ -1452,7 +1394,7 @@ export function* workflowInputIssues(
   const nodes = canvas.nodes.filter(n => (!targetSet || targetSet.has(n.id)) && !isWorkflowSource(canvas, n));
   if (nodes.length === 0) return;
 
-  const levels = workflowLevels(withReferenceDependencies(canvas, entities), nodes);
+  const levels = scheduleWorkflow(withReferenceDependencies(canvas, entities), nodes, entities)?.levels;
   if (!levels) return; // The executor reports cycles.
 
   const completedInEarlierLevels = new Set<string>();

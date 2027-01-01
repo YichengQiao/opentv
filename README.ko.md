@@ -2,6 +2,10 @@
 
 <p align="center"><strong>🎬 Higgsfield &amp; LibTV 오픈소스 대안 —— 💸 AI 영상 제작 비용을 1/10로 절감, 🚀 100만 조회수 바이럴과 10만 달러급 숏드라마 제작</strong></p>
 
+> [!TIP]
+> **☁️ 설치 없이 브라우저에서 바로 숏드라마·모션 코믹 제작 — [OpenTV 클라우드](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_ko) 를 사용해 보세요.**
+> 로컬 GPU나 API 키 설정 없이 200+ 인기 템플릿을 바로 리믹스할 수 있습니다. **[클라우드 스튜디오 열기 →](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_ko)**
+
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ko.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV 오픈소스 대안. 22개 로컬 AI 에이전트와 1/10 비용 멀티모달 모델로 9:16 숏드라마·모션 코믹·AI 영화를 제작하세요.">
 </p>
@@ -24,7 +28,7 @@
 
 <div align="center">
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **한국어** · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md) · [Tiếng Việt](README.vi.md)
 
 </div>
 
@@ -32,11 +36,12 @@
 
 ✨ OpenTV는 **오픈소스·로컬 퍼스트 Higgsfield & LibTV 대안**이자, **ReelShort·DramaBox·PineDrama·DramaWave·Vigloo·NetShort** 같은 글로벌 숏드라마와 모션 코믹을 **💸 1/10 비용으로 제작하고 바로 감상할 수 있는** 올인원 AI 영상 스튜디오입니다.
 
-- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **50개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
+- 🤖 **네이티브 BYOA: 내 코딩 에이전트로 숏드라마 전편 연출.** **51개 Headless MCP 도구**를 통해 **GPT-6.3 Astra**(프레임 분석·3D 이해·자막 추출), **Codex**, **Claude Code**, **DeepSeek(DSH)**, **Antigravity**, **WorkBuddy**가 무한 캔버스 DAG, 이미지·영상 생성, 립싱크, FFmpeg 마스터링까지 직접 실행합니다.
 - 🎬 **210+ 원클릭 리믹스 숏드라마 워크플로우.** 210+개 숏드라마, 모션 코믹, 디지털 휴먼 광고, A/B 비교 템플릿 기본 내장. 캐릭터·화풍·성우·다국어 더빙을 몇 분 만에 교체할 수 있습니다.
 - 🌍 **숏드라마 한 편으로 글로벌 수익화:** 🎨 제작 → 🗣️ 다국어 현지화 → 💰 글로벌 배포. **MiniMax H3**, **HappyWan**, **MAGI-2**, **Nano Banana 3**로 1/10 비용에 완성한 하나의 스토리보드에서 한·영·일·스페인어 더빙과 립싱크·자막을 원클릭 생성해 **Vigloo·DramaWave·ReelShort·DramaBox·PineDrama·BUMP·TikTok·Instagram Reels**에 동시 출시합니다.
 - 💻 **로컬 퍼스트 & 무제한 병렬 처리.** 투명한 로컬 폴더 저장 + 네이티브 Electron 데스크톱 앱. **로그인 없는 100% BYOK**(631+ 모델) 또는 **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ko)** 통합 구독으로 바로 시작할 수 있습니다.
-- 🎥 **[OpenTV에서 Seedance 2.6 첫 공개 · 데스크톱에서 최대 85.7% 절약](https://open-design.ai/ko/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_ko)** — 월간·연간 Pro 이상 회원은 7일간 Seedance 2.6 동영상을 반값에 생성할 수 있습니다. OpenTV 데스크톱의 Ultra 연간 요금제(첫해 월 200달러)에서 멀티모달 크레딧을 모두 사용하면 720p 동영상은 공식 요금보다 최대 85.7% 저렴합니다. [웹 혜택 · 연간 결제 시 최대 60% 할인 · DeepSeek을 지원하는 Go 첫 달 8달러](https://open-design.ai/ko/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_ko)
+- 🎁 **OpenDesign 연간 요금제 최대 60% 할인. Go는 첫 달 단 8달러입니다.**<br>
+  주요 언어 모델과 멀티모달 모델을 한곳에서 활용해 텍스트, 이미지, 동영상을 만들어 보세요. 클라우드에서 이미지와 동영상을 생성하려면 Go Plus 이상 요금제가 필요합니다. [요금제 보기 →](https://open-design.ai/ko/pricing/?utm_source=github&utm_medium=referral&utm_content=readme_opentv_multimodal_plans_ko)
 
 <a id="workspace"></a>
 
@@ -101,6 +106,8 @@
 [macOS (Apple Silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
 [모든 버전, 릴리스 노트 및 대체 다운로드](https://github.com/nexu-io/opentv/releases)
+
+0.1.16 이후 버전은 macOS 13(Ventura) 이상이 필요합니다. macOS 12에서는 0.1.16 버전을 사용하세요.
 
 소스에서 실행하려면 **Node.js `>= 22.19.0`** 및 **FFmpeg / FFprobe** (macOS: `brew install ffmpeg`)가 필요합니다.
 
@@ -218,7 +225,7 @@ OpenTV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 
 
 | 비교 항목 | 클로즈드 SaaS 스튜디오 | OpenTV |
 | --- | --- | --- |
-| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 50 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
+| **에이전트 아키텍처** | 폐쇄형 내장 어시스턴트 | **네이티브 BYOA + 51 Headless MCP 도구** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
 | **동시성 및 배치 생성** | 엄격한 단일 작업 대기열 | **로컬 병렬 스케줄링** + 멀티 프로바이더 BYOK + SHA-256 낙관적 락 |
 | **모델 & 제작 단가** | 자체 크레딧 과금 (편당 `~$15–$50+`) | **오픈 BYOK** (631+ 모델) + **OpenDesign Go** 원가 직결 (**편당 `~$1.50–$3.50`**) |
 | **통합 플랜** | 코딩 에이전트와 영상 크레딧 별도 결제 | **원플랜 동기화**: 데스크톱 `cc-switch` 연동(예정)으로 에이전트+영상 통합 이용 |
@@ -298,7 +305,7 @@ OpenTV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 
 | 영역 | 현재 지원 | 로드맵 (개발 중) |
 | --- | --- | --- |
 | **100+ 인기 템플릿** | 기본 4종 템플릿 + 캔버스 저장 + `.opentv.zip` | **TOP 100 숏드라마·연재 모션 코믹·광고 템플릿** (Vigloo / ReelShort / DramaBox 스타일) |
-| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 50 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
+| **원플랜 에이전트 동기화** | OpenDesign Go 로그인 + `npm run setup` + 51 MCP 도구 | **데스크톱 `cc-switch` 동기화** (Codex / Claude / Antigravity / Hermes / OpenCode) + **DSH / WorkBuddy / ChatGPT** |
 | **고급 VLM & 3D 프리비즈** | `text` / `script` / `director` LLM 노드 | **GPT-6.3 Astra 프레임 분석 & 자동 자막** + **Blender / 순수 Rust 3D (`Sculta`)** 블록아웃 렌더링 |
 | **로컬 `$0/s` GPU 추론** | 듀얼 게이트웨이 (OpenDesign Go + BYOK) + Electron | **데스크톱 원클릭 로컬 MiniMax H3 / ComfyUI** (API 비용 없이 무제한 생성) |
 | **플러그인 & Skill 마켓** | 기본 3종 Skill + MCP Resources | **Feishu / Notion / 웹소설 연동 플러그인** + **OpenTV Skill 마켓플레이스** |
@@ -306,7 +313,7 @@ OpenTV는 **210+개 원클릭 리믹스 영상 템플릿**(숏드라마·모션 
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless MCP 설정 및 50개 도구
+## 🛠️ Headless MCP 설정 및 51개 도구
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -367,7 +374,7 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 }
 ```
 
-### 50개 Headless MCP 도구
+### 51개 Headless MCP 도구
 
 | 그룹 | 도구 | 용도 |
 | --- | --- | --- |
@@ -376,7 +383,7 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 | **인터랙티브 필름-게임 (8)** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | 인터랙티브 스토리 작성, 검증, 시뮬레이션 및 내보내기 |
 | **프로젝트·진단 (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 환경/FFmpeg 점검, 프로젝트, 미리보기 및 캔버스 탭 관리 |
 | **캔버스 그래프 (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | 노드 CRUD, 테이크 전환, DAG 일괄 생성 및 낙관적 락 |
-| **에셋·품질 검사 (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | 로컬 파일 가져오기, 캐릭터·보이스 추출, FFprobe 검증 |
+| **에셋·품질 검사 (5)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_extract_video_frame`, `opentv_inspect_media` | 로컬 파일 가져오기, 캐릭터·보이스 추출, FFprobe 검증 |
 | **실행·모델 (7)** | `opentv_validate_canvas`, `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | 사전 검증, 단일 샷/전체 DAG 실행, 비동기 작업 제어, 631+ 모델 검색 |
 | **3D 블로킹·Local H3 (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Rust Sculta `.glb` 생성, 다각도 뷰, `stage3d` 카메라 갱신 및 Local H3 GPU 확인 |
 | **마스터링·템플릿 (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | FFmpeg 합성·SRT 임베딩, `.opentv.zip` 내보내기, 템플릿 생성 |
@@ -399,7 +406,12 @@ Stdio (`~/.opentv/run-mcp.mjs`) 및 Streamable HTTP (`http://127.0.0.1:41730/mcp
 | --- | --- | --- |
 | **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | 공통 모델 게이트웨이, Electron Sidecar, BYOA 및 MCP 기반 |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | 무한 캔버스 그래프, 22개 에이전트 MCP 연동, 로컬 영상 마스터링 |
+| **[Dexter-1](https://github.com/Steelman-Labs/dexter)** · **[Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct)** · **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** · **[AmphionLive-1.0-9B](https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit)** | Apache-2.0 (AmphionLive: + MIT, OpenMDW-1.1) | OpenSkydive · 기기 내 포인터 제어, 화면 이해, 실시간 음성 인식 및 전이중 음성 대화 |
+| **[MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm)** · **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** | MIT | OpenSkydive · 로컬 시각 추론 및 Whisper 모델 파일 |
+| **[SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)** (FunAudioLLM / FunASR, Alibaba Group) | [FunASR Model License v1.1](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) | OpenSkydive · 다국어 음성 인식 |
+| **[LiveKit turn-detector](https://huggingface.co/livekit/turn-detector)** | [LiveKit Model License](https://huggingface.co/livekit/turn-detector/blob/main/LICENSE) | OpenSkydive · 발화 종료 감지 |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | 커뮤니티 참고 | 숏드라마/모션 코믹 파이프라인 및 무한 캔버스 UX 영감 ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
+| **[Freefall](https://github.com/walidboulanouar/freefall)** | MIT · 커뮤니티 참고 | OpenSkydive 음성·화면 제어 설계 참고 ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
 | **커뮤니티 템플릿 크리에이터** | 원저작자 귀속 | 템플릿 카탈로그 수록 작품의 원저작자·스튜디오·채널 목록 및 표기 수정/삭제 요청 ([`docs/TEMPLATE_CREDITS.md`](docs/TEMPLATE_CREDITS.md)) |
 
 ## 기여자

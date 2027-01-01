@@ -116,7 +116,7 @@ function supervise(t, overrides = {}) {
 
 test('three consecutive missed probes restart once and ignore stale exit/probe races', async t => {
   const pending = Promise.withResolvers();
-  const results = [false, false, true, false, false, false, pending.promise];
+  const results = [false, false, true, false, false, false, true, pending.promise];
   const { manager, service, trace, tick } = supervise(t, { async healthy() { return results.shift(); } });
   await service.start();
   for (let n = 0; n < 5; n++) await tick(15_000);
@@ -134,6 +134,72 @@ test('three consecutive missed probes restart once and ignore stale exit/probe r
   await tick(15_000);
   assert.deepEqual(trace.slice(5), ['exit', 'stop', 'start', 'http://localhost']);
   await service.stop();
+});
+
+test('a replacement healthy after 40 seconds recovers on the third scheduled probe', async t => {
+  const { manager, service, trace, tick } = supervise(t);
+  await service.start();
+  for (let i = 0; i < 3; i++) await tick(15_000);
+  const probes = [];
+  const replacement = Date.now() + 1_000;
+  manager.healthy = async () => {
+    const elapsed = Date.now() - replacement;
+    probes.push(elapsed);
+    return elapsed >= 40_000;
+  };
+  await tick(1_000);
+  for (let i = 0; i < 3; i++) await tick(15_000);
+  assert.deepEqual(trace, ['start', 'health', 'stop', 'start', 'http://localhost']);
+  assert.deepEqual(probes, [0, 15_000, 30_000, 45_000]);
+  await service.stop();
+});
+
+test('a replacement exiting between probes starts the next backoff immediately', async t => {
+  const { manager, service, trace, tick } = supervise(t);
+  await service.start();
+  for (let i = 0; i < 3; i++) await tick(15_000);
+  await tick(1_000);
+  await tick(1_000);
+  manager.isRunning = () => false;
+  manager.onUnexpectedExit();
+  await tick(1_999);
+  assert.deepEqual(trace, ['start', 'health', 'stop', 'start', 'stop']);
+  manager.isRunning = () => true;
+  manager.healthy = async () => true;
+  await tick(1);
+  assert.deepEqual(trace.slice(5), ['start', 'http://localhost']);
+  await service.stop();
+});
+
+test('IPC-ready replacements that keep missing probes exhaust one outage across restart windows', async t => {
+  const { manager, service, trace, tick } = supervise(t);
+  manager.reportReady = () => trace.push('ready');
+  await service.start();
+  for (let i = 0; i < 20; i++) await tick(15_000);
+  assert.equal(service.paused, true);
+  assert.deepEqual(trace, ['start', 'ready', 'health', 'stop', 'start', 'stop', 'start', 'stop', 'start', 'stop', 'paused']);
+  manager.healthy = async () => true;
+  await service.retry();
+  assert.deepEqual(trace.slice(-2), ['start', 'ready']);
+  assert.equal(service.url, 'http://localhost');
+  await service.stop();
+});
+
+for (const action of ['stop', 'restore']) test(`${action} supersedes an outstanding replacement probe`, async t => {
+  const probe = Promise.withResolvers();
+  const { manager, service, trace, tick } = supervise(t);
+  await service.start();
+  for (let i = 0; i < 3; i++) await tick(15_000);
+  manager.healthy = () => probe.promise;
+  await tick(1_000);
+  assert.equal(service.url, undefined);
+  manager.healthy = async () => true;
+  await service[action]();
+  probe.resolve(true);
+  await tick(60_000);
+  assert.deepEqual(trace.slice(4), action === 'stop' ? ['stop'] : ['start', 'http://localhost']);
+  assert.equal(service.url, action === 'stop' ? undefined : 'http://localhost');
+  if (action === 'restore') await service.stop();
 });
 
 test('backoff uses a rolling restart budget and explicit retry rearms supervision', async t => {
@@ -277,7 +343,7 @@ test('early supervised boot shares one child and follows a restart during splash
     async stop() { stops++; },
   };
   const recovery = desktopRecovery({
-    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
+    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const win = Object.assign(new EventEmitter(), {
@@ -285,7 +351,7 @@ test('early supervised boot shares one child and follows a restart during splash
     async loadURL(url) { loads.push(url); if (url === 'splash') await splash.promise; },
   });
   await recovery.start();
-  const opening = recovery.open(win, assert.fail, { splash: 'splash' });
+  const opening = recovery.open(win, assert.fail, assert.fail, { splash: 'splash' });
   assert.equal(recovery.canFlush(), false);
   assert.deepEqual([starts, stops], [1, 0]);
   assert.deepEqual(loads, ['splash']);
@@ -312,7 +378,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
     async stop() {}, isRunning: () => true,
   };
   const recovery = desktopRecovery({
-    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, Window: class {}, locale: () => 'en-US',
+    diagnostics: { serviceUnhealthy: assert.fail }, manager, dialogs: {}, locale: () => 'en-US',
     shuttingDown: () => false, publish() {}, ready() {},
   });
   const webContents = Object.assign(new EventEmitter(), {
@@ -326,7 +392,7 @@ test('same-port recovery preserves the canvas, a moved origin uses the save guar
   await recovery.open(win, async (action, next) => {
     trace.push('guard ' + action);
     if (saved) next();
-  });
+  }, assert.fail);
   const crash = async ms => {
     manager.onUnexpectedExit();
     await settle();
@@ -371,7 +437,7 @@ async function recoveryFixture(t, prepareStorage, initialUrl) {
       getURL: () => this.url,
       send: channel => trace.push(channel),
       setWindowOpenHandler: handler => { this.openWindow = handler; },
-      async executeJavaScript() { trace.push('save'); return false; },
+      async executeJavaScript(script) { trace.push(script.includes('cancelCanvasLeave') ? 'stay' : 'save'); return false; },
     });
     isDestroyed() { return this.destroyed; }
     isVisible() { return true; }
@@ -401,14 +467,15 @@ async function recoveryFixture(t, prepareStorage, initialUrl) {
     async start() { return started; }, async stop() {}, isRunning: () => true, async healthy() { return true; },
   };
   const recovery = desktopRecovery({
-    diagnostics, Window, dialogs, manager, locale: () => 'en-US', prepareStorage,
+    diagnostics, dialogs, manager, locale: () => 'en-US', prepareStorage,
     shuttingDown: () => false, publish() {}, ready() {},
   });
   t.after(async () => {
     await recovery.stop();
   });
   const save = guardCanvasLeave(win, () => false, async () => { trace.push('discard'); return false; }, { canFlush: recovery.canFlush });
-  await recovery.open(win, save, { initialUrl });
+  const createWindow = options => new Window(options);
+  await recovery.open(win, save, createWindow, { initialUrl });
   async function fail(service = false) {
     if (service) {
       manager.start = async () => { throw new Error('offline'); };
@@ -430,7 +497,7 @@ async function recoveryFixture(t, prepareStorage, initialUrl) {
     assert.equal(windows.length, 2);
     return windows[1];
   }
-  return { Window, win, diagnostics, captured, fail, save, trace, dialogs, manager, started, recovery };
+  return { createWindow, win, diagnostics, captured, fail, save, trace, dialogs, manager, started, recovery };
 }
 
 for (const fallback of [false, true]) {
@@ -458,7 +525,7 @@ for (const fallback of [false, true]) {
     f.win.close();
     await settle();
     assert.equal(f.win.isDestroyed(), false);
-    assert.deepEqual(f.trace.slice(1), ['save', 'discard']);
+    assert.deepEqual(f.trace.slice(1), ['save', 'discard', 'stay']);
     f.manager.start = async () => f.started;
     f.recovery.reload();
     await settle();
@@ -543,7 +610,7 @@ test('recoverable renderer failures go to the shared reporter once per crash', a
   assert.deepEqual(f.captured.slice(3), [['export', undefined, page], ['logs']]);
 });
 
-test('three missed probes record one unhealthy service before restarting it', async t => {
+test('three missed probes record one outage until the replacement responds, keeping the editor loaded', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const f = await recoveryFixture(t);
   f.manager.healthy = async () => false;
@@ -552,7 +619,14 @@ test('three missed probes record one unhealthy service before restarting it', as
     await settle();
   }
   assert.deepEqual(f.captured, [['health']]);
+  const probe = Promise.withResolvers();
+  f.manager.healthy = () => probe.promise;
   t.mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(f.trace, []);
+  assert.equal(f.recovery.canFlush(), true);
+  f.win.loadURL = assert.fail;
+  probe.resolve(true);
   await settle();
   assert.deepEqual(f.trace, ['opentv:service-recovered']);
 });
@@ -575,7 +649,7 @@ test('failed sidecar retries and the native fallback keep the original incident'
 test('the offline page escapes details and only dispatches fixed actions', async t => {
   const f = await recoveryFixture(t);
   const entry = { type: 'Sidecar', reason: 'bad <tag> & example' };
-  const page = showRecoveryPage(f.Window, f.dialogs, f.win, f.diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
+  const page = showRecoveryPage(f.createWindow, f.dialogs, f.win, f.diagnostics, entry, 'ja-JP', assert.fail, assert.fail);
   assert.match(decodeURIComponent(page.url), /lang="ja-JP".*診断情報をエクスポート.*ログフォルダを開く/s);
   assert.match(decodeURIComponent(page.url), /bad &lt;tag&gt; &amp; example/);
   assert.match(decodeURIComponent(page.url), /default-src 'none'/);
@@ -677,7 +751,8 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
   const root = await mkdtemp(path.join(os.tmpdir(), 'opentv-renderer-'));
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
 
-  for (const scenario of ['directory unavailable', 'one unreadable file', 'compacted', 'preferred hidden', 'dated third port']) {
+  const partialDrafts = ['overlapping drafts', 'conflicting drafts', 'unreadable drafts'];
+  for (const scenario of ['directory unavailable', 'one unreadable file', 'compacted', 'preferred hidden', 'dated third port', 'two dated drafts', ...partialDrafts]) {
     await t.test(scenario, async () => {
       const profile = path.join(root, scenario);
       const dir = path.join(profile, 'Local Storage', 'leveldb');
@@ -690,8 +765,9 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
         const ports = scenario === 'preferred hidden' ? [41730] : [41730, 49201, 49202];
         // Only origin keys survive in the synthetic table, without WAL timestamps.
         await writeFile(path.join(dir, '000002.ldb'), ports.map(p => '_http://127.0.0.1:' + p + '\0').join(''));
-        if (scenario === 'dated third port') {
-          await writeFile(path.join(dir, '000003.log'), 'META:http://127.0.0.1:49202\x0b\x08\x80\x80\x80\x80\x80\x80\x80\x17', 'latin1');
+        if (scenario === 'dated third port' || scenario === 'two dated drafts' || partialDrafts.includes(scenario)) {
+          const earlier = scenario === 'two dated drafts' ? 'META:http://127.0.0.1:49201\x0b\x08\x80\x80\x80\x80\x80\x80\x80\x16' : '';
+          await writeFile(path.join(dir, '000003.log'), earlier + 'META:http://127.0.0.1:49202\x0b\x08\x80\x80\x80\x80\x80\x80\x80\x17', 'latin1');
         }
       }
 
@@ -702,6 +778,22 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
         36881: {},
       };
       if (scenario === 'dated third port') stores[49202].draft = 'dated';
+      const key = 'od.opentv.v1.homeDraft';
+      const workspaces = key + 's';
+      const workspace = ['homeDraft.["fixture","one"]', 'workspace text'];
+      const saved = JSON.stringify([workspace]);
+      if (scenario === 'two dated drafts') {
+        stores[49201][workspaces] = saved;
+        stores[49201][key] = 'first edit';
+        stores[49202][key] = 'second edit';
+      }
+      const recovery = 'homeDraft.recovery.unassigned';
+      const conflict = [recovery, 'older recovery'];
+      if (partialDrafts.includes(scenario)) {
+        stores[49202][workspaces] = JSON.stringify([workspace, [recovery, 'new recovery']]);
+        stores[49201][workspaces] = scenario === 'unreadable drafts' ? '{broken'
+          : scenario === 'conflicting drafts' ? JSON.stringify([workspace, conflict]) : saved;
+      }
       let origin;
       const page = {
         loadURL(_url, options) { origin = new URL(options.baseURLForDataURL); },
@@ -710,6 +802,7 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
           const storage = Object.assign(Object.create({
             getItem(key) { return this[key] ?? null; },
             setItem(key, value) { this[key] = value; },
+            removeItem(key) { delete this[key]; delete store[key]; },
           }), store);
           const result = runInNewContext(code, { origin: origin.origin, localStorage: storage });
           Object.assign(store, storage);
@@ -722,6 +815,17 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
         clearStorageData({ origin }) { stores[new URL(origin).port] = {}; },
       };
       await migrateRendererStorage(session, 'http://127.0.0.1:36881', true, 49201);
+      if (scenario === 'two dated drafts') {
+        assert.equal(stores[36881][key], 'second edit');
+        assert.equal(stores[49201][key], 'first edit');
+        assert.deepEqual(stores[49202], {});
+        assert.equal(stores[36881][workspaces], saved);
+        delete stores[36881][workspaces];
+        stores[36881][key] = 'later edit';
+        await migrateRendererStorage(session, 'http://127.0.0.1:36881', true, 49201);
+        assert.equal(stores[36881][key], 'later edit');
+        assert.equal(stores[49201][key], 'first edit');
+      }
       if (scenario === 'dated third port') {
         assert.equal(stores[36881].draft, 'dated');
         assert.equal(stores[49201].draft, 'new preferred', 'an undated alternative remains available');
@@ -730,6 +834,19 @@ test('legacy renderer discovery degrades safely when storage hints are unavailab
       }
       assert.equal(stores[36881].setting, 'default only');
       assert.equal(stores[41730].draft, 'old default', 'do not retire an unresolved conflict');
+      if (scenario === 'two dated drafts') {
+        await migrateRendererStorage(session, 'http://127.0.0.1:49201', true, 49201);
+        assert.equal(stores[49201][key], 'later edit');
+        assert.equal(stores[49201][workspaces], undefined, 'a cleared workspace draft stays cleared on port reuse');
+      }
+      if (scenario === 'overlapping drafts') {
+        assert.deepEqual(JSON.parse(stores[36881][workspaces]), [workspace, [recovery, 'new recovery']]);
+        delete stores[36881][workspaces];
+        await migrateRendererStorage(session, 'http://127.0.0.1:49201', true, 49201);
+        assert.equal(stores[49201][workspaces], undefined, 'cleared text must not return from a subset');
+      }
+      if (scenario === 'conflicting drafts') assert.equal(stores[49201][workspaces], JSON.stringify([conflict]));
+      if (scenario === 'unreadable drafts') assert.equal(stores[49201][workspaces], '{broken');
       if (scenario === 'one unreadable file') assert.equal(stores[36881].extra, 'other readable file');
     });
   }

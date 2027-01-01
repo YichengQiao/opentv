@@ -24,7 +24,7 @@
 
 <div align="center">
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · **Português (Brasil)**
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · **Português (Brasil)** · [Tiếng Việt](README.vi.md)
 
 </div>
 
@@ -32,11 +32,12 @@
 
 ✨ O OpenTV é uma **alternativa de código aberto ao Higgsfield e ao LibTV que prioriza o trabalho local**. É também a **melhor ferramenta de código aberto para criar e assistir a mininovelas e quadrinhos animados de sucesso** para **ReelShort, DramaBox, PineDrama e Hongguo**, por **💸 um décimo do custo de produção**.
 
-- 🤖 **Use seu próprio agente de programação (BYOA) para dirigir mininovelas do início ao fim.** Com **50 ferramentas MCP sem interface gráfica**, você pode decupar o roteiro, organizar grafos de dependências (DAGs) na tela infinita, gerar quadros-chave e vídeos, sincronizar os lábios e finalizar a produção com o FFmpeg. Comande tudo pelo **GPT-6.3 Astra** (leitura de quadros, 3D e legendas), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity** ou **WorkBuddy**.
+- 🤖 **Use seu próprio agente de programação (BYOA) para dirigir mininovelas do início ao fim.** Com **51 ferramentas MCP sem interface gráfica**, você pode decupar o roteiro, organizar grafos de dependências (DAGs) na tela infinita, gerar quadros-chave e vídeos, sincronizar os lábios e finalizar a produção com o FFmpeg. Comande tudo pelo **GPT-6.3 Astra** (leitura de quadros, 3D e legendas), **Codex**, **Claude Code**, **DeepSeek (DSH)**, **Antigravity** ou **WorkBuddy**.
 - 🎬 **Mais de 210 fluxos de produção que você pode adaptar com um clique.** Escolha entre mais de 210 modelos de mininovelas, quadrinhos animados, anúncios com sincronização labial e testes A/B. Troque o elenco, o estilo visual, as vozes e os idiomas em minutos.
 - 🌍 **Crie uma mininovela e monetize no mundo todo.** 🎨 Crie → 🗣️ Adapte a cada idioma → 💰 Distribua. Produza por um décimo do custo com **MiniMax H3**, **HappyWan**, **MAGI-2** e **Nano Banana 3**. A partir de um único storyboard, gere versões dubladas em inglês, japonês, coreano e espanhol com sincronização labial e legendas SRT. Monetize ao mesmo tempo no **ReelShort, DramaBox, PineDrama, BUMP, Vigloo, Hongguo, TikTok e Instagram Reels**.
 - 💻 **Arquivos locais e tarefas paralelas sem limite de simultaneidade.** Trabalhe com pastas comuns no computador e com o aplicativo em Electron. **Use suas próprias chaves de API (BYOK) sem precisar fazer login** (`631+` modelos) ou entre com o **[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_pt_br)** para acessar modelos de linguagem de ponta e modelos multimodais em uma só conta.
-- 🎥 **[O Seedance 2.6 chegou ao OpenTV · Até 85,7% de desconto no aplicativo para computador](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_pt_br)** — Os planos mensais e anuais Pro, Max e Ultra incluem 7 dias de Seedance 2.6 pela metade do preço. No plano anual Ultra do OpenTV (US$ 200 por mês no primeiro ano), usar todos os créditos multimodais durante a promoção pode reduzir o custo de vídeo em 720p em até 85,7% em relação à tarifa oficial. [Ofertas na web · Até 60% de desconto nos planos anuais · DeepSeek com Go por US$ 8 no primeiro mês](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_pt_br)
+- 🎁 **Economize até 60% nos planos anuais do OpenDesign. Pague apenas US$ 8 no primeiro mês do Go.**<br>
+  Acesse os principais modelos de linguagem e modelos multimodais para criar textos, imagens e vídeos em um só lugar. A geração de imagens e vídeos na nuvem exige o Go Plus ou um plano superior. [Ver planos →](https://open-design.ai/pricing/?utm_source=github&utm_medium=referral&utm_content=readme_opentv_multimodal_plans_pt_br)
 
 <a id="workspace"></a>
 
@@ -101,6 +102,8 @@ O aplicativo inclui um mecanismo local, um seletor de pastas do sistema e detec�
 [macOS (Apple silicon)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
 [Todas as versões, notas de lançamento e links alternativos para download](https://github.com/nexu-io/opentv/releases)
+
+As versões posteriores à 0.1.16 exigem o macOS 13 (Ventura) ou mais recente. No macOS 12, use a 0.1.16.
 
 Para executar a partir do código-fonte, instale o **Node.js `>= 22.19.0`** e o **FFmpeg / FFprobe** (no macOS, use `brew install ffmpeg`).
 
@@ -233,7 +236,7 @@ O OpenTV inclui **mais de 210 modelos de vídeo prontos para remixar** (mininove
 
 | Critério | Estúdios SaaS de código fechado | OpenTV |
 | --- | --- | --- |
-| **Arquitetura dos agentes** | Assistente integrado de código fechado | **BYOA nativo + 50 ferramentas MCP sem interface gráfica** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
+| **Arquitetura dos agentes** | Assistente integrado de código fechado | **BYOA nativo + 51 ferramentas MCP sem interface gráfica** (GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH) |
 | **Execução simultânea** | Filas na nuvem com uma tarefa por vez (`HTTP 429`) | **Agendamento local sem limite de tarefas** + BYOK para vários provedores + bloqueio otimista por SHA-256 |
 | **Modelos e custos** | Créditos próprios da plataforma (`~$15–$50+` por episódio) | **BYOK aberto** (mais de 631 modelos) + **OpenDesign Go** a preço de custo (**`~$1.50–$3.50` por episódio**) |
 | **Um plano para tudo** | Agentes e vídeo cobrados separadamente | **Sincronização com `cc-switch` no desktop** para usar o mesmo plano com agentes de programação e vídeo multimodal |
@@ -381,7 +384,7 @@ Crie o roteiro e o storyboard uma vez. Com o OpenTV, gere dublagens, sincroniza�
 | Área | Disponível hoje | Em desenvolvimento |
 | --- | --- | --- |
 | **Mais de 100 modelos virais** | 4 modelos incluídos + opção de salvar qualquer tela + `.opentv.zip` | **Os 100 principais modelos de mininovelas, quadrinhos em episódios e anúncios** (ReelShort / DramaBox / Hongguo) |
-| **Um plano para sincronizar os agentes** | Login do OpenDesign Go + `npm run setup` + 50 ferramentas MCP | **Sincronização de LLMs pelo `cc-switch` no desktop** com Codex / Claude / Antigravity / Hermes / OpenCode + **DSH / WorkBuddy / ChatGPT** |
+| **Um plano para sincronizar os agentes** | Login do OpenDesign Go + `npm run setup` + 51 ferramentas MCP | **Sincronização de LLMs pelo `cc-switch` no desktop** com Codex / Claude / Antigravity / Hermes / OpenCode + **DSH / WorkBuddy / ChatGPT** |
 | **VLM e pré-visualização de cena em 3D** | Nós de LLM dedicados a `text`, `script` e `director` | **Leitura de quadros e legendas automáticas com GPT-6.3 Astra** + renderização de cenários simplificados com **Blender via Computer Use ou 3D em Rust puro (`Sculta`)** para reduzir o custo mais dez vezes |
 | **Execução local em GPU a `$0/s`** | Gateway com dois modos (OpenDesign Go + BYOK) e aplicativo Electron | **MiniMax H3 / ComfyUI local com um clique no desktop** para geração local ilimitada a `$0/s` |
 | **Plugins e catálogo de Skills** | 3 Skills incluídas + recursos MCP | **Plugins para Feishu, Notion e romances on-line** (importe roteiros direto para a tela) + **loja de Skills** |
@@ -389,7 +392,7 @@ Crie o roteiro e o storyboard uma vez. Com o OpenTV, gere dublagens, sincroniza�
 
 <a id="technical-guide"></a>
 
-## 🛠️ Configuração sem interface gráfica e 50 ferramentas MCP
+## 🛠️ Configuração sem interface gráfica e 51 ferramentas MCP
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -450,7 +453,7 @@ Controle o OpenTV sem interface gráfica via Stdio gerenciado (`~/.opentv/run-mc
 }
 ```
 
-### 50 ferramentas MCP sem interface gráfica
+### 51 ferramentas MCP sem interface gráfica
 
 - **Mudança na API de fluxos de trabalho.** Para `opentv_run_workflow` e `POST /api/projects/:id/canvases/:cid/run`, envie uma lista `nodeIds` não vazia e sem itens repetidos ou especifique `all: true`. O serviço rejeita escopos ausentes, ambíguos ou vazios. Se o resultado de uma execução do agente for desconhecido, verifique a tarefa e o provedor antes de gerar novamente pelo Studio.
 - No Studio, selecione os nós para indicar o objeto do pedido. Para delimitar cada interação, escolha explicitamente o escopo de execução e a origem da mídia. Se o resultado for parcial em uma sessão do Studio, use a ferramenta indicada por `readMore.tool` com o ID da chamada e o deslocamento retornados. Clientes MCP independentes podem fixar a origem da mídia com `requiredProviderId` nas chamadas de execução.
@@ -462,7 +465,7 @@ Controle o OpenTV sem interface gráfica via Stdio gerenciado (`~/.opentv/run-mc
 | **Filme-jogo interativo (8)** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | Criação, validação, simulação e exportação de histórias interativas |
 | **Projetos e diagnóstico (7)** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | Diagnóstico do FFmpeg e dos provedores, projetos, prévias e abas da tela |
 | **Grafo da tela (8)** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | Criação, leitura, atualização e exclusão de nós, troca de tomadas, montagem atômica de DAGs em lote e travas |
-| **Arquivos e controle de qualidade (4)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | Importação direta de arquivos, extração de entidades e vozes e controle de qualidade com FFprobe |
+| **Arquivos e controle de qualidade (5)** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_extract_video_frame`, `opentv_inspect_media` | Importação direta de arquivos, extração de entidades e vozes e controle de qualidade com FFprobe |
 | **Execução e modelos (7)** | `opentv_validate_canvas`, `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | Validação prévia, execução de um plano ou DAG, tarefas assíncronas e mais de 631 modelos |
 | **Marcação em 3D e H3 local (4)** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Cenários `.glb` do Sculta em Rust, vistas de vários ângulos, câmeras `stage3d` e verificação da GPU para o H3 local |
 | **Masterização e modelos de projeto (4)** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | Montagem com FFmpeg e incorporação de legendas SRT, `.opentv.zip` e modelos de projeto |
@@ -494,7 +497,12 @@ Aceitamos contribuições para modelos de mininovelas e anúncios ([`server/proj
 | --- | --- | --- |
 | **[OpenDesign](https://github.com/nexu-io/open-design)** e **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | Gateway compartilhado de modelos, processo auxiliar do Electron e base para BYOA e MCP |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | Grafo da tela infinita, protocolo MCP para 22 agentes e masterização local |
+| **[Dexter-1](https://github.com/Steelman-Labs/dexter)** · **[Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct)** · **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** · **[AmphionLive-1.0-9B](https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit)** | Apache-2.0 (AmphionLive: + MIT, OpenMDW-1.1) | OpenSkydive · Controle do ponteiro, análise da tela, reconhecimento de fala em tempo real e áudio full-duplex no dispositivo |
+| **[MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm)** · **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** | MIT | OpenSkydive · Inferência visual local e arquivos do modelo Whisper |
+| **[SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)** (FunAudioLLM / FunASR, Alibaba Group) | [FunASR Model License v1.1](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) | OpenSkydive · Reconhecimento de fala em vários idiomas |
+| **[LiveKit turn-detector](https://huggingface.co/livekit/turn-detector)** | [LiveKit Model License](https://huggingface.co/livekit/turn-detector/blob/main/LICENSE) | OpenSkydive · Detecção do fim do turno de fala |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | Referências da comunidade | Inspiração para os fluxos de produção de mininovelas e quadrinhos e a experiência de uso da tela e do storyboard ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
+| **[Freefall](https://github.com/walidboulanouar/freefall)** | MIT · Referências da comunidade | OpenSkydive · Referência para o controle por voz e a interação com a tela ([`docs/REFERENCES.md`](docs/REFERENCES.md)) |
 | **Criadores de modelos da comunidade** | Autores originais | Créditos aos criadores, estúdios e canais em destaque no catálogo de modelos e pedidos de correção ou remoção ([`docs/TEMPLATE_CREDITS.md`](docs/TEMPLATE_CREDITS.md)) |
 
 ## Colaboradores

@@ -2,6 +2,10 @@
 
 <p align="center"><strong>🎬 Higgsfield &amp; LibTV のオープンソース代替 —— 💸 AI 動画制作コストを 1/10 に削減、🚀 100 万再生ヒットと 10 万ドル級ショートドラマを実現</strong></p>
 
+> [!TIP]
+> **☁️ インストール不要でショートドラマ・漫画動画を制作 — [OpenTV クラウド版](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_ja) をブラウザで今すぐ体験。**
+> ローカル GPU や API キー設定なしで、200 以上の人気テンプレートをすぐリミックスできます。**[クラウド版を開く →](https://open-design.ai/studio/studios/tv?utm_source=github&utm_medium=referral&utm_campaign=repo_to_cloud&utm_content=opentv_top_ja)**
+
 <p align="center">
   <img src="docs/assets/readme/opentv-hero.ja.webp" width="100%" alt="OpenTV —— Higgsfield & LibTV のオープンソース代替。22 のローカル AI Agent と 1/10 コストのマルチモーダルモデルで、9:16 ショートドラマ・モーションコミック・AI 映像を制作。">
 </p>
@@ -24,7 +28,7 @@
 
 <div align="center">
 
-[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **日本語** · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **日本語** · [한국어](README.ko.md) · [Bahasa Indonesia](README.id.md) · [ภาษาไทย](README.th.md) · [Türkçe](README.tr.md) · [Español](README.es.md) · [Deutsch](README.de.md) · [Português (Brasil)](README.pt-BR.md) · [Tiếng Việt](README.vi.md)
 
 </div>
 
@@ -32,11 +36,12 @@
 
 ✨ OpenTV は、**オープンソース・ローカルファーストの Higgsfield & LibTV 代替ツール**であり、**ReelShort・DramaBox・PineDrama・NetShort・BUMP・Million** などのショートドラマ／モーションコミックを **💸 1/10 コストで「作る」だけでなく「観る」こともできる** フルスタック AI 映像制作スタジオです。
 
-- 🤖 **ネイティブ BYOA：手元のコーディング Agent でショートドラマ全編を演出。** **50 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
+- 🤖 **ネイティブ BYOA：手元のコーディング Agent でショートドラマ全編を演出。** **51 個の Headless MCP ツール**を通じ、**GPT-6.3 Astra**（フレーム読解・3D 理解・字幕生成）、**Codex**、**Claude Code**、**DeepSeek（DSH）**、**Antigravity**、**WorkBuddy** から無限キャンバス DAG、画像・動画生成、リップシンク、FFmpeg マスタリングまで一気通貫で自動化。
 - 🎬 **210+ ヒット作のワークフローをワンクリックでリミックス。** 210+ 種のショートドラマ、モーションコミック、デジタルヒューマン広告、A/B 比較テンプレートを標準搭載。キャラ・画風・ボイス・多言語吹き替えを数分で差し替え可能。
 - 🌍 **1 本作って世界中で収益化：** 🎨 制作 → 🗣️ 多言語展開 → 💰 グローバル配信。**MiniMax H3**、**HappyWan**、**MAGI-2**、**Nano Banana 3** で 1/10 コストで完成させた 1 つの絵コンテから、日・英・韓・西の多言語吹き替え＆リップシンクを一括生成し、**BUMP・Million・ReelShort・DramaBox・PineDrama・Vigloo・TikTok・Instagram Reels** へ同時配信。
 - 💻 **ローカルファースト＆並列制限なし。** 透過的なローカルフォルダ管理＋ネイティブ Electron デスクトップアプリ。**ログイン不要の 100% BYOK**（631+ モデル）に対応し、**[OpenDesign Go](https://go.open-design.ai/?utm_source=github&utm_medium=referral&utm_campaign=opentv&utm_content=readme_ja)** での一括利用も可能です。
-- 🎥 **[Seedance 2.6 が OpenTV に登場 · デスクトップ版で最大 85.7% お得に](https://open-design.ai/ja/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_ja)** — Pro 以上なら月払い・年払いともに、Seedance 2.6 での動画生成が 7 日間半額になります。OpenTV デスクトップ版の Ultra 年払い（初年度は月額 200 ドル）でマルチモーダル枠を使い切ると、720p 動画は 公式料金より最大 85.7% お得です。 [公式サイトの特典 · 年払い最大 60% オフ · DeepSeek が使える Go は初月 8 ドル](https://open-design.ai/ja/pricing/?utm_source=github&utm_medium=referral&utm_campaign=seedance_26_launch&utm_content=readme_opentv_multimodal_plans_ja)
+- 🎁 **OpenDesign の年払いプランが最大 60% オフ。Go は初月わずか 8 米ドル。**<br>
+  主要な大規模言語モデルとマルチモーダルモデルを使って、テキスト・画像・動画をひとつの場所で作成できます。 クラウドでの画像・動画生成には Go Plus 以上のプランが必要です。 [プランを見る →](https://open-design.ai/ja/pricing/?utm_source=github&utm_medium=referral&utm_content=readme_opentv_multimodal_plans_ja)
 
 <a id="workspace"></a>
 
@@ -101,6 +106,8 @@
 [macOS (Apple シリコン)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-arm64.dmg) · [macOS (Intel)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-mac-x64.dmg) · [Windows (x64)](https://releases.open-design.ai/opentv/desktop/stable/latest/OpenTV-win-x64-setup.exe)
 
 [すべてのバージョン、リリースノート、予備のダウンロード先](https://github.com/nexu-io/opentv/releases)
+
+0.1.16 より後のバージョンには macOS 13（Ventura）以降が必要です。macOS 12 では 0.1.16 をご利用ください。
 
 ソースから実行するには **Node.js `>= 22.19.0`** および **FFmpeg / FFprobe**（macOS：`brew install ffmpeg`）が必要です。
 
@@ -218,7 +225,7 @@ OpenTV には **210+ 種の複製可能な動画テンプレート**（ショー
 
 | 比較項目 | クローズド SaaS 動画ツール | OpenTV |
 | --- | --- | --- |
-| **Agent 構成** | 固定の組み込みアシスタントのみ | **ネイティブ BYOA + 50 Headless MCP ツール**（GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH） |
+| **Agent 構成** | 固定の組み込みアシスタントのみ | **ネイティブ BYOA + 51 Headless MCP ツール**（GPT-6.3 Astra / Codex / Claude Code / DeepSeek DSH） |
 | **並列実行** | クラウド側の厳格な直列制限 | **ローカル並列スケジューリング** + マルチプロバイダ BYOK + SHA-256 楽観ロック |
 | **モデルとコスト** | 独自クレジット制（1 話 `~$15–$50+`） | **オープン BYOK**（631+ モデル）+ **OpenDesign Go** 原価直結（**`~$1.50–$3.50`/話**） |
 | **統合プラン** | Agent と動画クレジットが別課金 | **ワンストップ統合**：デスクトップ `cc-switch` 連携（予定）で Agent と動画を 1 プランでカバー |
@@ -298,7 +305,7 @@ OpenTV には **210+ 種の複製可能な動画テンプレート**（ショー
 | 領域 | 現在対応済み | ロードマップ（開発中） |
 | --- | --- | --- |
 | **100+ ヒットテンプレート** | 標準 4 テンプレート + 任意キャンバス保存 + `.opentv.zip` | **TOP 100 ショートドラマ・連続漫劇・広告テンプレート**（BUMP / ReelShort / DramaBox 準拠） |
-| **ワン・プラン Agent 連携** | OpenDesign Go ログイン + `npm run setup` + 50 MCP ツール | **デスクトップ `cc-switch` 同期**（Codex / Claude / Antigravity / Hermes / OpenCode）+ **DSH / WorkBuddy / ChatGPT** |
+| **ワン・プラン Agent 連携** | OpenDesign Go ログイン + `npm run setup` + 51 MCP ツール | **デスクトップ `cc-switch` 同期**（Codex / Claude / Antigravity / Hermes / OpenCode）+ **DSH / WorkBuddy / ChatGPT** |
 | **高度 VLM & 3D プリビズ** | `text` / `script` / `director` LLM ノード | **GPT-6.3 Astra 映像フレーム読解＆自動字幕** + **Blender / 純 Rust 3D (`Sculta`)** 白箱プリビズ連携 |
 | **ローカル `$0/s` GPU 推論** | デュアルゲートウェイ（OpenDesign Go + BYOK）+ Electron | **デスクトップワンクリック MiniMax H3 / ComfyUI ローカル導入**（API 費ゼロで無制限生成） |
 | **プラグイン & Skill 市場** | 内蔵 3 Skill + MCP Resources | **Feishu / Notion / 小説プラットフォーム連携プラグイン** + **Skill マーケットプレイス** |
@@ -306,7 +313,7 @@ OpenTV には **210+ 種の複製可能な動画テンプレート**（ショー
 
 <a id="technical-guide"></a>
 
-## 🛠️ Headless MCP 設定と 50 ツール
+## 🛠️ Headless MCP 設定と 51 ツール
 
 <a id="agent-setup"></a> <a id="choose-agent"></a>
 
@@ -367,7 +374,7 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 }
 ```
 
-### 50 個の Headless MCP ツール
+### 51 個の Headless MCP ツール
 
 | グループ | ツール | 用途 |
 | --- | --- | --- |
@@ -376,7 +383,7 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 | **インタラクティブ作品（8）** | `opentv_interactive_list`, `opentv_interactive_get`, `opentv_interactive_create`, `opentv_interactive_import_canvas`, `opentv_interactive_save`, `opentv_interactive_validate`, `opentv_interactive_simulate`, `opentv_interactive_export` | インタラクティブ作品の制作、検証、シミュレーション、書き出し |
 | **プロジェクト・診断（7）** | `opentv_doctor`, `opentv_list_projects`, `opentv_create_project`, `opentv_open_project`, `opentv_open_preview`, `opentv_list_canvases`, `opentv_create_canvas` | 環境・FFmpeg 診断、プロジェクト、プレビュー・キャンバスタブ管理 |
 | **キャンバス構成（8）** | `opentv_get_canvas`, `opentv_get_node`, `opentv_add_node`, `opentv_update_node`, `opentv_delete_node`, `opentv_connect_nodes`, `opentv_disconnect_nodes`, `opentv_batch_build_workflow` | ノード操作、テイク切替、DAG 一括構築＆楽観ロック |
-| **素材・検査（4）** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_inspect_media` | ローカル素材取込、キャラ・音声抽出、FFprobe 検証 |
+| **素材・検査（5）** | `opentv_list_assets`, `opentv_import_asset`, `opentv_extract_entities`, `opentv_extract_video_frame`, `opentv_inspect_media` | ローカル素材取込、キャラ・音声抽出、FFprobe 検証 |
 | **実行・モデル（7）** | `opentv_validate_canvas`, `opentv_run_node`, `opentv_run_workflow`, `opentv_get_job`, `opentv_list_jobs`, `opentv_cancel_job`, `opentv_list_models` | 事前検証、単カット／全工程実行、ジョブ管理、631+ モデル検索 |
 | **3D 空間配置・Local H3（4）** | `opentv_build_3d_sculta`, `opentv_render_3d_views`, `opentv_stage_update`, `opentv_local_h3_status` | Rust Sculta `.glb` 生成、多視点レンダリング、`stage3d` カメラ更新、Local H3 GPU 確認 |
 | **書き出し・テンプレート（4）** | `opentv_stitch_video`, `opentv_export_project`, `opentv_list_templates`, `opentv_instantiate_template` | FFmpeg 結合・SRT 埋込、`.opentv.zip`、テンプレート展開 |
@@ -399,7 +406,12 @@ Stdio（`~/.opentv/run-mcp.mjs`）および Streamable HTTP（`http://127.0.0.1:
 | --- | --- | --- |
 | **[OpenDesign](https://github.com/nexu-io/open-design)** &amp; **[OpenGame](https://github.com/nexu-io/opengame)** | Apache-2.0 | 共通モデルゲートウェイ、Electron Sidecar、BYOA・MCP 基盤 |
 | **[React Flow (`@xyflow/react`)](https://github.com/xyflow/xyflow)** · **[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)** · **[FFmpeg](https://ffmpeg.org/)** | MIT / LGPL | 無限キャンバスエンジン、22 Agent 連携、ローカル動画マスタリング |
+| **[Dexter-1](https://github.com/Steelman-Labs/dexter)** · **[Qwen2.5-VL](https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct)** · **[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)** · **[AmphionLive-1.0-9B](https://huggingface.co/AmphionLive/AmphionLive-1.0-9B-MLX-4bit)** | Apache-2.0 (AmphionLive: + MIT, OpenMDW-1.1) | OpenSkydive · 端末上でのポインター操作、画面理解、ストリーミング音声認識、全二重音声対話 |
+| **[MLX-VLM](https://github.com/Neywa-Labs/mlx-vlm)** · **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** | MIT | OpenSkydive · ローカルでの画像推論と Whisper モデルファイル |
+| **[SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall)** (FunAudioLLM / FunASR, Alibaba Group) | [FunASR Model License v1.1](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) | OpenSkydive · 多言語音声認識 |
+| **[LiveKit turn-detector](https://huggingface.co/livekit/turn-detector)** | [LiveKit Model License](https://huggingface.co/livekit/turn-detector/blob/main/LICENSE) | OpenSkydive · 発話終了の検出 |
 | **[Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app)** · **[WaooWaoo](https://github.com/waooAI/waoowaoo)** · **[BeefTV](https://github.com/glanderness/BeefTV)** · **[Nomi](https://github.com/aqm857886159/Nomi)** · **[open-ai-canvas](https://github.com/ddcat-ai/open-ai-canvas)** · **[infinite-canvas](https://github.com/basketikun/infinite-canvas)** · **[video-canvas](https://github.com/zaylora/video-canvas)** | コミュニティ参考 | ショートドラマ／漫劇パイプライン、無限キャンバス UX の着想（[`docs/REFERENCES.md`](docs/REFERENCES.md)） |
+| **[Freefall](https://github.com/walidboulanouar/freefall)** | MIT · コミュニティ参考 | OpenSkydive の音声・画面操作設計の参考（[`docs/REFERENCES.md`](docs/REFERENCES.md)） |
 | **コミュニティテンプレート制作者** | 原著作者に帰属 | テンプレートカタログ収録作品の原著作者・スタジオ・チャンネル一覧および修正／削除依頼（[`docs/TEMPLATE_CREDITS.md`](docs/TEMPLATE_CREDITS.md)） |
 
 ## コントリビューター

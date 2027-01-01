@@ -14,6 +14,8 @@ import { zhStageActors, zhStageRecording } from './stage3d.ts';
 import { openskydiveZh, voiceCompanionZh, voiceLauncherZh } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const zh = {
+  agentNoLongerSelectable: '此 Agent 已无法重新选择',
+  cannotSetDefaultAgent: '无法设为默认 Agent',
   canvasGroup: {
     selection: (count: number) => `已选 ${count} 个节点`, duplicate: '创建副本', runSelected: '批量运行',
     search: '搜索分组、节点、提示词或模型…',
@@ -38,6 +40,9 @@ export const zh = {
     confirm: '服务可能收费。确认发送这两份素材进行唇形同步？',
     unavailable: '请选择已配置且支持视频和配音输入的唇形同步服务与模型。',
   },
+  falReferencePlan: (first: string | undefined, omitted: string) => first
+    ? `此 Fal 通道仅提交一张参考图。预计采用首图「${first}」，不提交「${omitted}」的角色图。`
+    : `本次 Fal 文生图计划只提交文字，不提交「${omitted}」的角色图。`,
   imageExpand: {
     action: 'AI 扩图',
     hint: '拖动边缘或四角，或选择画幅比例。原图内容保持不变，AI 只绘制四周的新区域。',
@@ -92,6 +97,10 @@ export const zh = {
   scultaSetup: scultaSetup['zh-CN'],
   invalidScultaOutput: (format: string) => `生成的 ${format} 文件格式无效，未保存。请检查建模工具版本后重试。`,
   emptyScultaOutput: (format: string) => `生成的 ${format} 文件为空，未保存。请检查模型后重试。`,
+  referenceUploadResult: (count: number, failed: string[]) => {
+    const added = count ? `已添加 ${count} 个参考素材。` : '';
+    return failed.length ? `${added}上传失败：${failed.join('、')}` : added;
+  },
   videoReferences: {
     title: '音视频链接', done: '完成', saved: '链接随项目保存，请勿填写含密钥的链接。',
     video: '参考视频', audio: '参考音频', add: '添加链接', remove: '移除', earlier: '上移',
@@ -405,6 +414,14 @@ export const zh = {
     cancelJob: '取消任务',
     recheckMedia: '重新检测素材',
     replaceMedia: '请替换素材',
+    characterLockTitle: '选择锁定要使用的角色',
+    characterLockHint: '多个角色共用同一个 ID。请为当前镜头选择角色，其他镜头仍需单独选择。',
+    characterLockProject: '应用到所有画布的全部镜头',
+    characterLockConfirm: (name: string, id: string) => `确定为项目所有画布中锁定「${id}」的镜头统一使用「${name}」吗？其他同 ID 角色将保留素材并使用新 ID，不再逐个镜头确认。`,
+    characterLockUse: (name: string) => `使用 ${name}`,
+    characterLockCandidateVoice: (name: string, voice: string) => `${name}（音色：${voice}）`,
+    characterLockCandidateNoVoice: (name: string) => `${name}（无音色）`,
+    characterLockUpdated: '已解决角色锁定。',
     nodeList: '节点列表',
     materialSquare: '素材广场',
     assetLibrary: '资产库',
@@ -418,6 +435,10 @@ export const zh = {
     runAll: '运行工作流',
     regenerate: '重新生成',
     regenerateNodes: (count: number) => `重新生成 ${count} 个节点`,
+    splitGrid2x2: '切分四宫格 (2×2)',
+    splitGrid3x3: '切分九宫格 (3×3)',
+    splitGridDone: (count: number) => `已切分为 ${count} 个图片节点`,
+    splitGridFailed: '多宫格切分失败',
     regenerateNodeHint: (reason?: string) =>
       `${reason || '输入已变更'}。仅重新生成此节点。`,
     presetsSelectedSingle: '已选 1 项预设',

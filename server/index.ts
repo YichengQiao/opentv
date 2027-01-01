@@ -6,7 +6,7 @@ import { BRAND } from '../shared/brand.ts';
 import { withTraceSampling } from './providers/amr-request.ts';
 import { runServer } from './run-server.ts';
 import { sessionProfile } from './mcp/session.ts';
-import { validateLoopbackMcpEndpoint } from './mcp/endpoint.ts';
+import { createVerificationFailureTracker, parseOptionalLoopbackMcpEndpoint, validateLoopbackMcpEndpoint, verifyHttpMcpEndpoint } from './mcp/endpoint.ts';
 import { apiSession, listenerOrigin, matchesToken, mcpSession, sessionToken } from './local-auth.ts';
 import { GenerationTrace } from './generation-tracking.ts';
 import { waitForProxyOrAbort } from '../shared/desktop-startup.ts';
@@ -22,7 +22,7 @@ import { membershipRoutes } from './tv-membership.ts';
 import { rechargeRoutes } from './recharge.ts';
 import { desktopPolicy, desktopConsentChanged, desktopFailure } from './desktop-diagnostics.ts';
 import { createVoiceHttpServer, mountLazyVoice } from './lazy-voice.ts';
-import { fileTranscriptionRoutes } from './file-transcription.ts';
+import { fileTranscriptionRoutes } from './file-transcription.ts'; import { registerAssetTransforms } from './projects/asset-transforms.ts';
 import { goPricing } from './go-pricing.ts';
 import { getOpenTvPricingConfig } from './pricing-cms.ts';
 import { catalogQuery } from './providers/catalog-query.ts';
@@ -85,7 +85,7 @@ import {
   inspectLocalAgent,
   saveCustomAgent,
 } from './agents/discovery.ts';
-import { confirmRun, reviewRun } from './workflows/run-review.ts';
+import { confirmRun, reconcileCanvasPatch, reviewRun } from './workflows/run-review.ts';
 import type { RunConfirmation } from '../shared/run-review.ts';
 import { type ExpectedVideoSpecs, parseWorkflowScope } from '../shared/workflow-scope.ts';
 import { validFirstTurn, type CreateSessionInput, type UpdateAgentSessionPatch } from '../shared/agent-session-utils.ts';
@@ -141,6 +141,7 @@ import {
   ProjectStore,
   type UserDataScope,
 } from './projects/store.ts';
+import { applyProjectUpdate, type ProjectPatchObject } from './projects/project-update.ts';
 import { nodeRunRequest, registerMediaRetry } from './workflows/node-run-request.ts';
 import { studioProject } from './projects/video-order.ts';
 import { loadGraphModels, normalizeCanvasMedia } from './projects/account-models.ts';
@@ -333,7 +334,7 @@ export async function createServer(
 
   const tracker = new OpenTvTracker({
     configFilePath: providers.configPath, configDir: path.dirname(providers.configPath),
-    getUserId: getCachedAccountUserId, ...options.tracking,
+    getUserId: getCachedAccountUserId, networkReady: options.initialProxy, ...options.tracking,
   });
   const readPublicOrigin = () => process.env.OPENTV_PUBLIC_ORIGIN?.trim().replace(/\/+$/, '');
   const isDirectLoopback = (req: Request) => !['x-forwarded-for', 'x-forwarded-host', 'forwarded'].some((h) => req.headers.has(h));
@@ -384,6 +385,7 @@ export async function createServer(
   let startupMcpReady: Promise<void> = Promise.resolve();
   let failedMcpHosts: string[] = [];
   let newMcpHosts: string[] = [];
+  const verificationFailures = createVerificationFailureTracker();
   const agentRuntime = new AgentRuntime({
     autoDetect,
     projectStore: store,
@@ -659,7 +661,7 @@ export async function createServer(
     ? Promise.race([providers.getCanvasDraftScope(), delay(400, undefined, { ref: false })]).catch(() => undefined)
     : undefined;
 
-  api.get('/projects', c => projectListResponse(c, store, clientProject));
+  api.get('/projects', c => projectListResponse(c, store, clientProject, startupDraftScope(c)));
 
   api.post('/projects', c => store.withProjectCreation(async () => {
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -805,13 +807,7 @@ export async function createServer(
 
   const handleProjectUpdate = async (c: { req: { param: (k: string) => string; json: () => Promise<unknown> }; json: (d: unknown) => Response }) => {
     const projectId = c.req.param('id');
-    const patch = (await c.req.json()) as Partial<
-      Pick<
-        ProjectMetadata,
-        'name' | 'description' | 'kind' | 'aspectRatio' | 'activeCanvasId' | 'coverAssetPath' | 'entities' | 'tags'
-      >
-    >;
-    const project = await store.updateProject(projectId, patch);
+    const project = await applyProjectUpdate(store, projectId, (await c.req.json()) as ProjectPatchObject);
     emitEvent({
       type: 'project:updated',
       projectId: project.id,
@@ -1084,11 +1080,11 @@ export async function createServer(
         }
       }
     }
+    const cachedTemplateVideos = new Set<string>();
     const mediaHealth = await inspectCanvasMediaHealth(store, project, canvas, {
-      signal: c.req.raw.signal,
-      assets,
+      signal: c.req.raw.signal, assets, cachedTemplateVideos,
     });
-    return c.json({ mediaHealth }, 200, { 'Cache-Control': 'no-store' });
+    return c.json({ mediaHealth, cachedTemplateVideos: [...cachedTemplateVideos] }, 200, { 'Cache-Control': 'no-store' });
   });
 
   api.put('/projects/:id/canvases/:cid', async (c) => {
@@ -1096,7 +1092,7 @@ export async function createServer(
     const canvasId = c.req.param('cid');
     const body = (await c.req.json()) as Partial<
       Pick<CanvasDocument, 'name' | 'nodes' | 'edges' | 'groups' | 'viewport' | 'consistencyLock'>
-    > & { expectedRevision?: string; clientSaveId?: string; preserveLipsyncConflicts?: boolean };
+    > & { expectedRevision?: string; clientSaveId?: string; preserveLipsyncConflicts?: boolean; historyRestore?: boolean };
     const headerRevision = c.req
       .header('if-match')
       ?.trim()
@@ -1107,21 +1103,15 @@ export async function createServer(
     const { canvas } = await store.mutateCanvas(
       projectId,
       canvasId,
-      (existing) => ({
-        patch: {
-          ...(body.name !== undefined ? { name: body.name } : {}),
-          ...(body.nodes !== undefined
-            ? { nodes: executor.mergeClientCanvasNodes(existing, body.nodes) }
-            : {}),
-          ...(body.edges !== undefined ? { edges: body.edges } : {}),
-          ...(body.groups !== undefined ? { groups: body.groups } : {}),
-          ...(body.viewport !== undefined ? { viewport: body.viewport } : {}),
-          ...(body.consistencyLock !== undefined
-            ? { consistencyLock: body.consistencyLock }
-            : {}),
-        },
-        meta: undefined,
-      }),
+      (existing) => reconcileCanvasPatch(
+        store,
+        projectId,
+        existing,
+        body,
+        body.nodes !== undefined ? executor.mergeClientCanvasNodes(existing, body.nodes, body.historyRestore === true) : undefined,
+        id => canReadProject(c, id),
+        providers,
+      ),
       { expectedRevision, preserveLipsyncConflicts: body.preserveLipsyncConflicts === true },
     );
     emitEvent({
@@ -1655,7 +1645,7 @@ export async function createServer(
       id => canReadProject(c, id),
     );
     return c.json(result);
-  });
+  }); registerAssetTransforms(api, store, canReadProject);
 
   api.post('/projects/:id/canvases/:cid/run', async (c) => {
     const projectId = c.req.param('id');
@@ -1739,13 +1729,14 @@ export async function createServer(
       let canvas = await store.getCanvas(projectId, canvasId);
 
       const timeline = body.timeline;
+      const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
       let absAudios: StitchAudioInput[] = [];
       let editorSettings: ReturnType<typeof editorRenderSettings> | undefined;
       const useEditorCaptions = body.burnSubtitles !== false && timeline?.burnSubtitles !== false;
       let subtitleCues: SubtitleCue[] | undefined = body.subtitles;
       let storyboardShots: Parameters<typeof buildEditorSrt>[0] = [];
 
-      const { compareCanvasPosition, matchStitchAssets, resolveStitchShots, stitchSources } = await import('../shared/stitch-sources.ts');
+      const { compareCanvasPosition, matchStitchAssets, orderStitchAudioTracks, resolveStitchShots, stitchSources } = await import('../shared/stitch-sources.ts');
       const plan = stitchSources(canvas, body);
       if (plan.blocked) {
         const names = plan.scope === 'connected' ? plan.missingNodes.map(n => n.data.label || n.id) : [];
@@ -1775,17 +1766,14 @@ export async function createServer(
           resolvedSrt = buildSrtFromCues(subtitleCues);
         }
       } else if (plan.scope === 'connected') {
-        const resolved = await executor.resolveEditorStitchInputs(
-          project, canvas, body.nodeId!, signal, id => canReadProject(c, id),
-        );
+        const resolved = await executor.resolveEditorStitchInputs(project, canvas, body.nodeId!, signal, id => canReadProject(c, id), effectiveKeepClipAudio, timeline?.fps ?? body.fps);
         editorSettings = editorRenderSettings(resolved.editorNode.data, project.aspectRatio);
         absClips.push(...resolved.clips);
         const explicitEmptyAudio = Array.isArray(body.audioPaths) && body.audioPaths.length === 0;
         absAudios = explicitEmptyAudio ? [] : resolved.audioTracks;
         // Explicit subtitle inputs (including an empty list) replace automatic editor captions.
-        if (useEditorCaptions && body.generateSrt !== false
-          && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
-          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes);
+        if (useEditorCaptions && body.generateSrt !== false && resolvedSrt === undefined && subtitleCues === undefined && resolved.shots.length) {
+          resolvedSrt = await buildEditorSrt(resolved.shots, absClips, signal, sourceProbes, { keepClipAudio: effectiveKeepClipAudio, fps: timeline?.fps ?? body.fps ?? editorSettings.fps });
         }
       } else {
         const clipRelPaths = plan.paths;
@@ -1808,30 +1796,24 @@ export async function createServer(
           absClips.push({ path: abs });
         }
 
-        const rawAudios: StitchAudioInput[] = [];
+        const rawAudios: Array<StitchAudioInput & { overflowOrder?: number }> = [];
         for (const entry of audioSources) {
-          const { role, clipIndex, omitted } = audioTrack(entry.node, entry.asset);
+          const { role, clipIndex, omitted, overflowOrder } = audioTrack(entry.node, entry.asset);
           if (omitted && !Array.isArray(body.audioPaths)) continue;
-          const abs = !options.canAccessProject && path.isAbsolute(entry.path)
-            ? entry.path
-            : await resolveStitchAsset(() => store.resolveAssetAbsolutePath(projectId, entry.path));
-          rawAudios.push({
-            path: abs, role,
-            ...(clipIndex !== undefined ? { clipIndex } : {}),
-            volume: role === 'bgm' ? 0.25 : 1.0,
-          });
+          const abs = !options.canAccessProject && path.isAbsolute(entry.path) ? entry.path : await resolveStitchAsset(() => store.resolveAssetAbsolutePath(projectId, entry.path));
+          rawAudios.push({ path: abs, role, volume: role === 'bgm' ? 0.25 : 1.0, ...(clipIndex !== undefined ? { clipIndex } : {}), ...(overflowOrder !== undefined ? { overflowOrder } : {}) });
         }
         signal?.throwIfAborted();
-        // Sequential alignment advances a shared voice cursor. Sort only indexed voice slots,
-        // leaving explicit standalone files, music and sound effects in their original places.
-        const indexedVoice = (track: StitchAudioInput) => track.role === 'voiceover' && track.clipIndex !== undefined;
-        const voices = rawAudios.filter(indexedVoice).sort((a, b) => a.clipIndex! - b.clipIndex!);
-        let nextVoice = 0;
-        absAudios = await ffmpegMedia.alignSequentialAudioTracks(
-          absClips,
-          rawAudios.map(track => indexedVoice(track) ? voices[nextVoice++] : track),
-          signal,
-        );
+        const orderedAudios = orderStitchAudioTracks(rawAudios).map(({ path: p, role, clipIndex, preferredClipIndex, fitBeforeClipIndex, packBeforeNextClip, packIfTruncated, allowEarlierGap, standalone, origIndex, volume }): StitchAudioInput => ({
+          path: p, role, volume,
+          ...(clipIndex !== undefined ? { clipIndex } : {}),
+          ...(preferredClipIndex !== undefined ? { preferredClipIndex } : {}),
+          ...(fitBeforeClipIndex !== undefined ? { fitBeforeClipIndex } : {}),
+          ...(packBeforeNextClip ? { packBeforeNextClip } : {}),
+          ...(packIfTruncated ? { packIfTruncated } : {}),
+          ...(allowEarlierGap ? { allowEarlierGap } : {}), ...(standalone ? { standalone } : {}), ...(origIndex !== undefined ? { origIndex } : {}),
+        }));
+        absAudios = await ffmpegMedia.alignSequentialAudioTracks(absClips, orderedAudios, signal, { keepClipAudio: effectiveKeepClipAudio, fps: timeline?.fps ?? body.fps ?? 24 });
       }
 
       signal?.throwIfAborted();
@@ -1846,7 +1828,6 @@ export async function createServer(
           ? editorSettings
           : dimensionsForAspectRatio(effectiveAspectRatio);
       const effectiveFps = timeline?.fps ?? body.fps ?? editorSettings?.fps ?? 24;
-      const effectiveKeepClipAudio = timeline?.keepClipAudio ?? body.keepClipAudio ?? true;
 
       const outName = body.outputName?.trim()
         ? body.outputName.trim().endsWith('.mp4')
@@ -1861,12 +1842,8 @@ export async function createServer(
       const newVideo = inVideoDir && !existsSync(absOutputPath);
       const newSidecar = inVideoDir && !existsSync(sidecarPath);
 
-      if (!resolvedSrt && subtitleCues?.length) {
-        resolvedSrt = buildSrtFromCues(subtitleCues);
-      }
-      if (!resolvedSrt && storyboardShots.length) {
-        resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes);
-      }
+      if (!resolvedSrt && subtitleCues?.length) resolvedSrt = buildSrtFromCues(subtitleCues);
+      if (!resolvedSrt && storyboardShots.length) resolvedSrt = await buildEditorSrt(storyboardShots, absClips, signal, sourceProbes, { keepClipAudio: effectiveKeepClipAudio, fps: effectiveFps });
 
       const jobId = submittedId ?? `stitch-${randomUUID()}`;
       const startedAt = new Date().toISOString();
@@ -3204,12 +3181,13 @@ export async function createServer(
     const { listMcpResourceCatalogAsync } = await import('./mcp/tools.ts');
     const { getClientConfigs } = await import('./mcp/http.ts');
     const resources = await listMcpResourceCatalogAsync(skillStore);
-    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources, session());
     if (mcpToken) c.header('Cache-Control', 'no-store');
     const statusReport = await inspectMcpHostStatuses({
       ...mcpHostOptions(),
-      endpoint: baseConfig.endpoint,
+      endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
     });
+    const failedVerifiedHosts = verificationFailures.apply(statusReport);
+    const baseConfig = getClientConfigs(origin, REPO_ROOT, resources, session(), statusReport);
     return c.json({
       ...baseConfig,
       translocated: statusReport.translocated,
@@ -3220,7 +3198,7 @@ export async function createServer(
       autoConnectedHosts: statusReport.autoConnectedHosts,
       dismissedHosts: statusReport.dismissedHosts,
       hostStatuses: statusReport.hosts,
-      failedHosts: failedMcpHosts,
+      failedHosts: [...new Set([...failedMcpHosts, ...failedVerifiedHosts])],
       newHosts: newMcpHosts.splice(0),
       clients: baseConfig.clients.map((client) => ({
         ...client,
@@ -3274,6 +3252,7 @@ export async function createServer(
             },
           }),
     ]), checks => checks.every(check => !check || check.ok));
+    if (httpCheck?.ok) verificationFailures.clearEndpoint(endpoint);
     const ok = (httpCheck ? httpCheck.ok : true) && (stdioCheck ? stdioCheck.ok : true);
     return c.json({ ok, endpoint, http: httpCheck, stdio: stdioCheck, checkedAt: new Date().toISOString() });
   });
@@ -3281,13 +3260,8 @@ export async function createServer(
   api.post('/mcp/setup', async (c) => {
     const origin = mcpToken ? currentBaseUrl : resolveRequestOrigin(c.req.raw, currentBaseUrl);
     const body = (await c.req.json().catch(() => ({}))) as {
-      host?: string;
-      transport?: 'stdio' | 'http';
-      installSkills?: boolean;
-      dryRun?: boolean;
-      force?: boolean;
-      launcherOnly?: boolean;
-      verify?: boolean;
+      host?: string; transport?: 'stdio' | 'http'; endpoint?: string;
+      installSkills?: boolean; dryRun?: boolean; force?: boolean; launcherOnly?: boolean; verify?: boolean;
     };
     if (!body.host || typeof body.host !== 'string') {
       return c.json({ error: 'host is required (e.g. codex, claude, claude-desktop, agy, cursor, opencode, hermes)' }, 400);
@@ -3295,28 +3269,26 @@ export async function createServer(
     if (body.transport !== undefined && body.transport !== 'stdio' && body.transport !== 'http') {
       return c.json({ error: 'Invalid transport; expected "stdio" or "http"' }, 400);
     }
+    const explicitEndpoint = parseOptionalLoopbackMcpEndpoint(body.endpoint);
     await startupMcpReady;
     const host = body.host;
     const setup = async () => {
       const result = await setupMcpHost({
-        ...mcpHostOptions(),
-        host,
-        transport: body.transport ?? 'stdio',
-        endpoint: `${origin.replace(/\/+$/, '')}/mcp`,
-        installSkills: body.installSkills ?? true,
-        dryRun: body.dryRun ?? false,
-        force: body.force ?? false,
-        launcherOnly: body.launcherOnly ?? false,
+        ...mcpHostOptions(), host, transport: body.transport ?? 'stdio',
+        endpoint: explicitEndpoint, studioEndpoint: `${origin.replace(/\/+$/, '')}/mcp`,
+        installSkills: body.installSkills ?? true, dryRun: body.dryRun ?? false,
+        force: body.force ?? false, launcherOnly: body.launcherOnly ?? false,
       });
-      let verification = null;
-      if (body.verify !== false && !result.dryRun) {
-        verification =
-          result.transport === 'http'
-            ? await checkHttpMcpEndpoint(result.endpoint, { session: session() })
-            : await probeStdio(result.transportConfig as any);
-      }
-      if (!result.dryRun && !body.launcherOnly && verification?.ok !== false) {
-        failedMcpHosts = failedMcpHosts.filter(host => host !== result.host);
+      const verification = body.verify !== false && !result.dryRun
+        ? result.transport === 'http'
+          ? await verifyHttpMcpEndpoint(result.endpoint, session())
+          : await probeStdio(result.transportConfig as any)
+        : null;
+      if (!result.dryRun) {
+        verificationFailures.record({ ...result, launcherOnly: Boolean(body.launcherOnly) }, verification);
+        if (!body.launcherOnly && verification?.ok !== false) {
+          failedMcpHosts = failedMcpHosts.filter(host => host !== result.host);
+        }
       }
       return { setup: result, verification };
     };
@@ -3341,6 +3313,7 @@ export async function createServer(
       force: body.force ?? false,
     });
     failedMcpHosts = failedMcpHosts.filter(host => host !== uninstall.host);
+    verificationFailures.clear(uninstall.host);
     newMcpHosts = newMcpHosts.filter(host => host !== uninstall.host);
     return c.json({ ok: true, uninstall });
   });
@@ -3352,6 +3325,7 @@ export async function createServer(
     await startupMcpReady;
     const result = await cleanupLocalIntegrations();
     failedMcpHosts = result.failedHosts;
+    verificationFailures.clearAll();
     newMcpHosts = [];
     return c.json(result);
   });

@@ -66,7 +66,7 @@ import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { api } from '@/api/client';
 import { GenerationModelMentions } from './GenerationModelMentions';
 import { ComposerAttachmentTray, FileKindIcon } from '@/components/common/ComposerAttachmentTray';
-import { useAgentTextModels } from '../../store/useAgentTextModels';
+import { canonicalAgentId, useAgentTextModels } from '../../store/useAgentTextModels';
 import { agentDraftKey, agentDraftScope, canvasKey, useAppStore } from '@/store/useAppStore';
 import { useSkillsStore } from '@/store/useSkillsStore';
 import { hasPendingSelection, saveAgentSelection } from '@/store/agentSend';
@@ -84,7 +84,7 @@ import { IconButton } from 'open-design-ui/icon-button';
 import { Popover, PopoverContent, PopoverTrigger } from 'open-design-ui/popover';
 import { PortalContainer } from '../../productRoot';
 import { useRejectedDraft, moveBlockedDraft, canMoveDraft } from './useRejectedDraft';
-import { useCanvasDraftField } from './useCanvasDraftField';
+import { resolveComposerScope, useCanvasDraftField } from './useCanvasDraftField';
 import { DirectorFundingNotice } from './AgentFeedback';
 import { AgentModelPicker } from './AgentModelPicker';
 import {
@@ -98,18 +98,13 @@ import { FilePreviewModal } from './FilePreviewModal';
 import { SessionDrawer } from './SessionDrawer';
 import { useReadTaskResults } from './useReadTaskResults';
 import { LazyStyle } from '@/components/common/LazyStyle';
-import { canvasTaskKey, CanvasContinuation, type CanvasTask } from './CanvasContinuation';
+import { canvasTaskKey, CanvasContinuation, useCanvasTasks, type CanvasTask } from './CanvasContinuation';
 import agentPanelCss from './agent-panel.css?inline';
 import slashSkillsCss from '../home/slash-skills.css?inline';
 
 type MentionTab = 'node' | 'entity' | 'model' | 'file';
 
 const EMPTY_SESSIONS: AgentSession[] = [];
-
-function canonicalAgentId(raw?: string): string {
-  if (!raw || raw === 'builtin' || raw === 'native') return 'opentv-native';
-  return raw;
-}
 
 export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock }) => {
   const t = useI18n();
@@ -193,15 +188,16 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   });
   // A session can arrive before account status. Its verified owner already
   // identifies the user and workspace, including when the account refreshes.
-  const composerKey = (setup?.originScope ?? activeSession?.accountOwner ?? agentDraftScope(accountStatus)) +
-    agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
-  const [input, setInput] = useCanvasDraftField<string>(composerKey, setup?.draft.content ?? activeSession?.localDraft?.content ?? '');
+  const accountScope = accountStatus === null ? null : agentDraftScope(accountStatus);
+  const composerScope = resolveComposerScope(accountScope !== null, accountScope ?? 'local', activeSession?.accountOwner, setup?.originScope);
+  const composerSuffix = agentDraftKey(activeProjectId, activeCanvasId ?? undefined, setup ? setup.originSessionId : activeSession?.id);
+  const [input, setInput] = useCanvasDraftField<string>(composerScope, composerSuffix, setup?.draft.content ?? activeSession?.localDraft?.content ?? '', accountScope);
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const switchingModelRef = useRef(false);
-  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerKey, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? []);
-  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerKey, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? []);
+  const [mentions, setMentions] = useCanvasDraftField<MentionItem[]>(composerScope, composerSuffix, setup?.draft.mentions ?? activeSession?.localDraft?.mentions ?? [], accountScope);
+  const [attachments, setAttachments] = useCanvasDraftField<AssetRef[]>(composerScope, composerSuffix, setup?.draft.attachments ?? activeSession?.localDraft?.attachments ?? [], accountScope);
   const draftKey = agentDraftKey(activeProjectId, canvas?.id, activeSession?.id);
   const rejected = useAppStore((s) => s.rejectedTurns[draftKey]);
   const fundingWait = useAppStore(s => s.fundingWaits?.[draftKey]);
@@ -235,12 +231,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   const [editingQueueText, setEditingQueueText] = useState('');
   const [draftMode, setDraftMode] = useState<AgentExecutionMode>('auto');
 
-  const [tasks, setTasks] = useState<Record<string, CanvasTask | undefined>>({});
-  const setTask = useCallback((key: string, task?: CanvasTask) => {
-    setTasks(current => ({ ...current, [key]: task }));
-  }, []);
-  const taskKey = canvasTaskKey(activeSession, accountStatus);
-  const task = tasks[taskKey];
+  const { taskKey, task, setTask } = useCanvasTasks(activeSession, accountStatus);
   const createdByAgent = !!activeProject?.canvases.find(ref => ref.id === activeCanvasId)?.agentSourceCanvasId;
 
   const activeChoiceCardDraftRef = useRef<AgentChoiceCardDraft | null>(null);
@@ -258,15 +249,15 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
   // Draft agent/model/reasoning before a session exists
   const persistedDefault = lastAgentSelection ?? userSettings.defaultAgent;
   const defaultAgentId = canonicalAgentId(persistedDefault?.agentId);
-  const defaultReasoning = persistedDefault?.reasoning;
 
   const currentAgentId = canonicalAgentId(activeSession?.agentId ?? (blocked ? 'opentv-native' : defaultAgentId));
+  const sessionModelId = currentAgentId === 'opentv-native' && activeSession?.modelId === 'default'
+    ? undefined : activeSession?.modelId;
   const selection = useAgentTextModels(
     currentAgentId,
-    activeSession?.modelId && activeSession.modelId !== 'default' ? activeSession.modelId
-      : blocked?.modelId ?? (activeSession ? undefined : persistedDefault?.modelId),
+    sessionModelId ?? blocked?.modelId ?? (activeSession ? undefined : persistedDefault?.modelId),
     undefined,
-    'session',
+    activeSession || currentAgentId === 'opentv-native' ? 'session' : undefined,
   );
   const currentModelId = selection.selectedModelId;
   const [serviceChoice, setServiceChoice] = useState<{ sessionId: string; modelId: string }>();
@@ -287,7 +278,8 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           (m) => m.id === activeSession?.modelId && m.providerKind === 'atlascloud',
         )?.id
       : undefined;
-  const currentReasoning = activeSession?.reasoning ?? defaultReasoning;
+  const currentReasoning = activeSession?.reasoning ??
+    (currentAgentId === defaultAgentId ? persistedDefault?.reasoning : undefined);
   const currentMode: AgentExecutionMode = activeSession?.mode ?? draftMode;
   const currentPermissionMode: AgentPermissionMode =
     (activeSession ? activeSession.permissionMode : userSettings.permissionMode) ?? 'auto';
@@ -908,7 +900,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
           uploaded.push(item);
         }
         void refreshProjectAssets(ctx.activeProjectId);
-        setAttachments((prev) => {
+        ctx.setAttachments((prev) => {
           const next = [...prev];
           for (const item of uploaded) {
             if (!next.some((existing) => existing.relativePath === item.relativePath)) {
@@ -1051,7 +1043,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
             choiceCardResponse: finalChoiceResponse,
             canvasId: ctx.activeCanvasId,
           },
-          { retryOf: rejected, launchAgentId: blocked ? ctx.currentAgentId : undefined, implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
+          { retryOf: rejected, launchAgentId: ctx.currentAgentId, implicitModelId: ctx.currentModelId, onSetupAccepted: clearDraft, resumeRevision: ctx.task?.filled ? ctx.task.revision : undefined },
         );
         if (accepted) clearDraft();
         return accepted;
@@ -1060,7 +1052,7 @@ export const AgentPanel: React.FC<{ dock: 'sidebar' | 'floating' }> = ({ dock })
         setSending(false);
       }
     },
-    [startAgentTurn, scheduleScrollToBottom, setTask, blocked, rejected],
+    [startAgentTurn, scheduleScrollToBottom, setTask, rejected],
   );
 
   const handleCopyText = useCallback(

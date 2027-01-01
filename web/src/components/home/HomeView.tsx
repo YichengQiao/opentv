@@ -19,6 +19,7 @@ import { Button } from 'open-design-ui/button';
 import { IconButton } from 'open-design-ui/icon-button';
 import { useNavigate } from 'react-router';
 import type { AgentPermissionMode } from '@shared/agent-types';
+import { defaultAgentId } from '@shared/agent-selection';
 import { getAgentModelItems } from '@shared/agent-utils';
 import {
   HOME_IMPORT_ACCEPT,
@@ -30,8 +31,10 @@ import { normalizeTrackingAgentId, normalizeTrackingModelId } from '@shared/trac
 import type { AgentExecutionMode, AspectRatio, MentionItem } from '@shared/types';
 import { publicSkillTrackingId } from '@shared/skill-catalog';
 import { buildWorkspacePath } from '../../router/paths';
-import { useAgentTextModels } from '../../store/useAgentTextModels';
-import { agentDraftScope, homeDraftKey, useAppStore } from '../../store/useAppStore';
+import { homeFilePrompt } from '../../i18n/home-files';
+import { canonicalAgentId, useAgentTextModels } from '../../store/useAgentTextModels';
+import { useAppStore } from '../../store/useAppStore';
+import { useHomeDraftScope } from './useHomeDraftScope';
 import { useSkillsStore } from '../../store/useSkillsStore';
 import { LazyStyle } from '@/components/common/LazyStyle';
 import slashSkillsCss from './slash-skills.css?inline';
@@ -55,7 +58,7 @@ import {
 } from '../../utils/composerFiles';
 import { FeaturedTemplateWall } from './FeaturedTemplateWall';
 import { HomeImportMenu } from './HomeImportMenu';
-import { homePrompt } from './homePrompt';
+import { useHomePrompt, useStagedItems } from './homePrompt';
 import { HomeExamples } from './HomeExamples';
 import { HomeSeedanceBanner } from './HomeSeedanceBanner';
 import { ProjectListNotice } from './ProjectListNotice';
@@ -63,11 +66,6 @@ import { RecentProjects } from './RecentProjects';
 
 interface StagedLocalFile extends ComposerAttachmentItem {
   file: File;
-}
-
-function canonicalAgentId(raw?: string): string {
-  if (!raw || raw === 'builtin' || raw === 'native') return 'opentv-native';
-  return raw;
 }
 
 export function HomeView() {
@@ -83,7 +81,9 @@ export function HomeView() {
   const providers = useAppStore((s) => s.providers);
   const bootstrapped = useAppStore((s) => s.bootstrapped);
   const defaultAgentSetting = useAppStore((s) => s.userSettings.defaultAgent);
-  const lastAgentSelection = useAppStore((s) => s.lastAgentSelection);
+  const rememberedAgent = useAppStore((s) => s.lastAgentSelection);
+  const [draftAgent, setDraftAgent] = useState<{ agentId: string; modelId: string; reasoning?: string }>();
+  const lastAgentSelection = draftAgent ?? rememberedAgent;
   const rememberAgentSelection = useAppStore((s) => s.rememberAgentSelection);
   const createProject = useAppStore((s) => s.createProject);
   const importing = useAppStore(s => s.jobs.find(j => j.kind === 'import' && !j.finishedAt));
@@ -100,38 +100,24 @@ export function HomeView() {
   const clearPendingSkills = useSkillsStore((s) => s.clearPendingSkills);
   const trackSkillMarketplaceAction = useSkillsStore((s) => s.trackSkillMarketplaceAction);
 
-  const drafts = useAppStore((s) => s.preferences);
-  const scope = agentDraftScope(accountStatus);
-  const storageKey = homeDraftKey(accountStatus);
-  const [texts, updateTexts] = useState<Record<string, string>>({});
+  const { drafts, scope, promptScope, storageKey, startup } = useHomeDraftScope();
   // Show the submitted draft while setup awaits confirmation without copying it to the signed-in account.
   const setupPrompt = useAppStore(s => s.modal?.kind === 'provider-setup' && s.modal.pendingAction?.kind === 'home-launch'
     ? s.modal.pendingAction.draft.content : undefined);
-  const draft = useMemo(() => homePrompt(drafts, scope, storageKey), [drafts, scope, storageKey]);
-  const savedPrompt = useMemo(() => draft.read(), [draft]);
-  const prompt = texts[scope] ?? savedPrompt;
+  const { prompt, setPrompt, captureSubmission, stage } = useHomePrompt(drafts, promptScope, storageKey, startup);
   const [draftTracking] = useState(createHomeDraftTracking);
   const composingRef = useRef<boolean>(false);
-  const setPrompt = useCallback((next: React.SetStateAction<string>) => {
-    const value = typeof next === 'function' ? next(prompt) : next;
-    // Acceptance may arrive after navigation unmounted the composer.
-    draft.write(value);
-    updateTexts(prev => ({ ...prev, [scope]: value }));
-  }, [scope, draft, prompt]);
   const example = useExampleReplacement(scope, { title: '', text: prompt }, next => setPrompt(next.text));
   const markDraftEditedIfNeeded = (value: string) => {
     if (composingRef.current) return;
     const draftId = draftTracking.edit(scope, value, stagedFiles.length);
     if (draftId) trackDraftEdited('home_composer', 'text', { page: 'home', draft_id: draftId });
   };
-  const [files, updateFiles] = useState<Record<string, StagedLocalFile[]>>({});
+  const [files, setStagedFiles] = useStagedItems<StagedLocalFile>(scope, stage);
   const stagedFiles = files[scope] ?? [];
   useEffect(() => {
     draftTracking.filesChanged(scope, prompt, stagedFiles.length);
   }, [draftTracking, scope, prompt, stagedFiles.length]);
-  const setStagedFiles = useCallback((next: React.SetStateAction<StagedLocalFile[]>) => {
-    updateFiles(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
-  }, [scope]);
   const [composerDragging, setComposerDragging] = useState(false);
   const [isImportDragOver, setIsImportDragOver] = useState(false);
   const [executionMode, setExecutionMode] = useState<AgentExecutionMode>('auto');
@@ -140,11 +126,8 @@ export function HomeView() {
   const permissionMode: AgentPermissionMode = localPermissionMode ?? userPermissionMode ?? 'auto';
   const setPermissionMode = setLocalPermissionMode;
   const [aspectRatio, setAspectRatio] = useState<AspectRatio>(() => defaultAspectRatio);
-  const [references, updateReferences] = useState<Record<string, MentionItem[]>>({});
+  const [references, setMentions] = useStagedItems<MentionItem>(scope, stage);
   const mentions = references[scope] ?? [];
-  const setMentions = useCallback((next: React.SetStateAction<MentionItem[]>) => {
-    updateReferences(prev => ({ ...prev, [scope]: typeof next === 'function' ? next(prev[scope] ?? []) : next }));
-  }, [scope]);
   const [mentionOpen, setMentionOpen] = useState(false);
   const [mentionTab, setMentionTab] = useState<'model' | 'file'>('model');
   const [slashOpen, setSlashOpen] = useState(false);
@@ -189,6 +172,7 @@ export function HomeView() {
         ? nativeOrCliFallbackModelId
         : persistedModelId || nativeOrCliFallbackModelId;
     }
+    if (persistedModelId === 'default' && nativeOrCliFallbackModelId) return nativeOrCliFallbackModelId;
     return (
       persistedModelId ||
       (selectedAgentInfo ? getAgentModelItems(selectedAgentInfo)[0]?.id : undefined) ||
@@ -235,11 +219,13 @@ export function HomeView() {
           ...(safeModel ? { model_id: safeModel } : {}),
         });
       }
-      void rememberAgentSelection({
-        agentId: targetId,
-        modelId: next.modelId,
-        reasoning: next.reasoning,
-      });
+      // Agents outside the default list belong only to this draft.
+      if (defaultAgentId(targetId) !== targetId) {
+        setDraftAgent(next);
+        return;
+      }
+      setDraftAgent(undefined);
+      void rememberAgentSelection({ ...next, agentId: targetId });
     },
     [rememberAgentSelection, selectedAgentId, selectedModelId],
   );
@@ -517,6 +503,13 @@ export function HomeView() {
     if (busy || (!trimmedPrompt && filesToUpload.length === 0)) return;
     const safeModel = normalizeTrackingModelId(selectedModelId);
     const draftId = draftTracking.id(scope);
+    const clearSubmitted = captureSubmission();
+    const onAccepted = () => {
+      if (!clearSubmitted()) return;
+      draftTracking.reset(scope);
+      setMentions([]);
+      clearStagedFiles();
+    };
     trackUiClick('home_composer', 'launch_prompt', {
       page: 'home',
       option_value: normalizeTrackingAgentId(selectedAgentId),
@@ -536,7 +529,6 @@ export function HomeView() {
     const { userSettings } = useAppStore.getState();
     const effectivePermissionMode =
       localPermissionMode ?? userSettings.permissionMode ?? 'auto';
-    const effectiveReasoning = selectedReasoning ?? userSettings.defaultAgent?.reasoning;
     if (needsProviderSetupForAgent(selectedAgentId, accountStatus, providers, bootstrapped)) {
       useAppStore.setState({
         modal: {
@@ -548,24 +540,19 @@ export function HomeView() {
               content: trimmedPrompt,
               mode: executionMode,
               permissionMode: effectivePermissionMode,
-              reasoning: effectiveReasoning,
+              reasoning: selectedReasoning,
               mentions: activeMentions,
               explicitSettings,
             },
             files: filesToUpload.length ? filesToUpload : undefined,
             agentId: selectedAgentId,
             modelId: selectedModelId || undefined,
-            reasoning: effectiveReasoning,
+            reasoning: selectedReasoning,
             mode: executionMode,
             permissionMode: effectivePermissionMode,
             aspectRatio,
             mentions: activeMentions,
-            onAccepted: () => {
-              setPrompt('');
-              draftTracking.reset(scope);
-              setMentions([]);
-              clearStagedFiles();
-            },
+            onAccepted,
           },
         },
       });
@@ -583,29 +570,29 @@ export function HomeView() {
     setSettingsOpen(false);
     setCreating(true);
     try {
+      if (!bootstrapped) await useAppStore.getState().bootstrap(); // The agent needs the resolved account.
       const firstStem = filesToUpload[0]?.name.replace(/\.[^.]+$/, '') || '';
       const shortTitle = (trimmedPrompt || firstStem).replace(/\s+/g, ' ').slice(0, 18);
+      const directorPrompt = trimmedPrompt || homeFilePrompt(useAppStore.getState().locale, filesToUpload);
       const created = await createProject({
         name: shortTitle || (isZh ? 'AI 创作项目' : 'AI Studio Project'),
         kind: 'short-drama',
         aspectRatio,
-        description: trimmedPrompt,
-        initialPrompt: trimmedPrompt,
+        description: directorPrompt,
+        initialPrompt: directorPrompt,
+        agentPrompt: trimmedPrompt,
         draftId,
         initialFiles: filesToUpload.length ? filesToUpload : undefined,
         launchAgent: true,
         agentId: selectedAgentId,
         modelId: selectedModelId || 'default',
         explicitSettings,
-        reasoning: effectiveReasoning,
+        reasoning: selectedReasoning,
         mode: executionMode,
         permissionMode: effectivePermissionMode,
         mentions: activeMentions,
       });
-      setPrompt('');
-      draftTracking.reset(scope);
-      setMentions([]);
-      clearStagedFiles();
+      onAccepted();
       const cid =
         useAppStore.getState().activeCanvasId ?? created.activeCanvasId ?? created.canvases?.[0]?.id;
       void navigate(buildWorkspacePath(created.id, 'canvas', cid));

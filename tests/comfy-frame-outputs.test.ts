@@ -44,14 +44,15 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
-  for (const gifFirst of [false, true]) for (const dedicated of [false, true]) {
+  for (const gifFirst of [false, true]) for (const layout of ['single', 'dedicated', 'mixed']) {
+    const dedicated = layout !== 'single';
     const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
-    const source = dedicated ? 'missing text savers' : 'extensionless text downloads';
+    const source = layout + ' text savers';
     test(engine + ' protects numbered ' + other + ' files with ' + source, async t => {
       const { graph, dir, service, providerId } = await fixture(t, engine);
       const saver = (gif: boolean) => gif ? animation('source') : movie('source');
       graph(dedicated ? { source: { class_type: 'Sampler', inputs: { prompt: '{{PROMPT}}' } },
-        save: saver(gifFirst), one: saver(!gifFirst), two: saver(!gifFirst) }
+        save: saver(gifFirst), one: saver(!gifFirst), two: layout === 'mixed' ? generic : saver(!gifFirst) }
         : { save: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } } });
       const paths = ['take.' + main, 'take-2.' + other, 'take-3.' + other].map(name => join(dir, name));
       const save = () => service.generateVideo({ model: 'local-h3', prompt: 'shot', providerId,
@@ -80,7 +81,7 @@ for (const engine of ['comfyui', 'freevideo']) {
         return new Response(new Uint8Array(bodies[index]));
       });
       await save();
-      const previous = await read();
+      let previous = await read();
       assert.deepEqual(previous, bodies);
       bodies = [primary, b, a];
       if (dedicated) {
@@ -89,15 +90,20 @@ for (const engine of ['comfyui', 'freevideo']) {
           assert.deepEqual(await read(), previous);
         }
         one = first;
-      } else {
+      }
+      for (const filename of ['one', 'one.bin']) {
+        names[1] = filename;
+        entries[1].filename = filename;
         for (failure of [new Response(null, { status: 502 }), new Response(null), new Response(new Uint8Array(makeValidPng()))]) {
           await assert.rejects(save(), failure.status === 502 ? /HTTP 502/ : { code: 'LOCAL_OUTPUT_INVALID' });
           assert.deepEqual(await read(), previous);
         }
         failure = undefined;
+        assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
+        assert.deepEqual(await read(), bodies);
+        previous = bodies;
+        bodies = [primary, bodies[2], bodies[1]];
       }
-      assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
-      assert.deepEqual(await read(), bodies);
       if (dedicated) {
         one = { files: [entries[2]] };
         assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
@@ -164,8 +170,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         const name = searchParams.get('filename')!;
         views.push(name);
         if (name === 'still.png') return new Response(new Uint8Array(makeValidPng()));
-        if (name.startsWith('first.') && failure) return failure;
-        return new Response(new Uint8Array(name.startsWith('take.') ? primary : name.startsWith('first.') ? a : b));
+        if (name.startsWith('first') && failure) return failure;
+        return new Response(new Uint8Array(name.startsWith('take.') ? primary : name.startsWith('first') ? a : b));
       });
       const paths = ['take.' + main, 'take-2.' + other, 'take-3.' + other].map(name => join(dir, name));
       const readTakes = () => Promise.all(paths.map(path => readFile(path)));
@@ -192,6 +198,15 @@ for (const engine of ['comfyui', 'freevideo']) {
       if (!gifFirst) for (const body of [Buffer.alloc(0), makeValidPng(), gif.subarray(0, -1), Buffer.from([0, 1, 2, 3])]) {
         failure = new Response(new Uint8Array(body), { headers: { 'content-type': 'image/gif' } });
         await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readTakes(), previous);
+      }
+      if (gifFirst) for (const name of ['first', 'first.bin']) {
+        entry = file(name);
+        failure = new Response(new Uint8Array(makeValidPng()));
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await readTakes(), previous);
+        failure = undefined;
+        assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
         assert.deepEqual(await readTakes(), previous);
       }
       failure = undefined;

@@ -31,7 +31,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { emitEvent } from '../events.ts';
 import { findExecutable, pathCandidates } from '../executables.ts';
 import { validateProviderMediaInput } from '../media/validate-media.ts';
-import { MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccessError } from './errors.ts';
+import { knownFailure, MissingProviderCredentialsError, VideoPendingError, VideoRecoveryAccessError } from './errors.ts';
 import { REPO_ROOT } from '../paths.ts';
 import type { VideoSpec } from '../../shared/workflow-scope.ts';
 import { canUsePersonalSummary } from '../../shared/workspace-billing.ts';
@@ -1760,14 +1760,13 @@ function parseOpenDesignCapabilities(
   };
 }
 
-// Video models whose output geometry follows the input first_frame/last_frame image;
-// AMR enforces omitting `ratio` or setting `ratio: "adaptive"` when frame inputs are attached.
-const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set([
-  'wan-2.7',
-  'doubao-seedance-2-5-260628',
-  'doubao-seedance-2-5-flash-261115',
-  'kling-4.5-preview',
-]);
+const SEEDANCE_25 = ['doubao-seedance-2-5-260628', 'doubao-seedance-2-5-flash-261115'];
+const SEEDANCE_26 = ['doubao-seedance-2-6-261215', 'doubao-seedance-2-6-flash-261215'];
+
+// Standalone references require catalog confirmation on these models.
+const REFERENCE_REQUIRES_CATALOG = new Set(['wan-2.7', ...SEEDANCE_25, 'kling-4.5-preview']);
+// AMR requires an adaptive or omitted ratio when a first or last frame sets the geometry.
+const FIRST_FRAME_RATIO_VIDEO_MODELS = new Set(['wan-2.7', ...SEEDANCE_25, ...SEEDANCE_26, 'kling-4.5-preview']);
 
 // Video models that always generate native audio and reject `generate_audio: false`.
 const ALWAYS_ON_AUDIO_VIDEO_MODELS = new Set(['magi-2']);
@@ -1775,13 +1774,9 @@ const ALWAYS_ON_AUDIO_VIDEO_MODELS = new Set(['magi-2']);
 // Video models whose AMR input schema does not accept a `generate_audio` field.
 const NO_AUDIO_PARAM_VIDEO_MODELS = new Set(['wan-2.7']);
 
-// Video models known to produce native audio output.
 const NATIVE_AUDIO_VIDEO_MODELS = new Set([
-  'doubao-seedance-2-5-260628',
-  'doubao-seedance-2-5-flash-261115',
-  'magi-2',
-  'wan-2.7',
-  'happywan',
+  ...SEEDANCE_25, ...SEEDANCE_26, 'magi-2', 'wan-2.7',
+  'happywan', 'happywan-prime', 'wan3.0-video', 'wan3.0-video-prime',
 ]);
 
 function buildOpenDesignParamSpecs(
@@ -2575,7 +2570,7 @@ export class OpenDesignMediaError extends Error { readonly phase: 'submit' | 'po
           : `OpenDesign ${modality} ${phase} HTTP ${status}: ${errText.slice(0, 300)}`;
     super(rejectedImage ? inputImageMessage : message);
     if (rejectedImage) this.code = inputImageCode;
-    this.phase = phase;
+    this.phase = phase; if (unknownState?.isUnknownState) knownFailure(this, 'order_unconfirmed');
     this.policyCategory = policy;
     this.limitCode = limit;
     this.status = status;
@@ -2609,7 +2604,7 @@ export function createOpenDesignTaskFailureError(
   const rawSerialized = JSON.stringify(taskError ?? {});
   const detail = rawMessage || rawSerialized;
   if (isInputImageRejection(rawSerialized)) {
-    return new OpenDesignMediaError(modality, 200, rawSerialized, undefined, undefined, 'poll');
+    return knownFailure(new OpenDesignMediaError(modality, 200, rawSerialized, undefined, undefined, 'poll'), 'upstream_task_failed');
   }
 
   if (
@@ -2617,7 +2612,7 @@ export function createOpenDesignTaskFailureError(
     rawCode === 'insufficient_credits' ||
     /insufficient[_\s]*(balance|credits?)/i.test(rawMessage)
   ) {
-    return new OpenDesignMediaError(modality, 402, rawSerialized);
+    return knownFailure(new OpenDesignMediaError(modality, 402, rawSerialized), 'upstream_task_failed');
   }
   if (
     rawCode === 'tier_limit_exceeded' ||
@@ -2626,15 +2621,15 @@ export function createOpenDesignTaskFailureError(
     rawCode === 'not_entitled' ||
     /tier[_\s]*limit[_\s]*exceeded/i.test(rawMessage)
   ) {
-    return new OpenDesignMediaError(modality, 403, detail);
+    return knownFailure(new OpenDesignMediaError(modality, 403, detail), 'upstream_task_failed');
   }
   if (['unauthorized', 'auth_expired', 'invalid_token', 'token_expired'].includes(rawCode)) {
-    return new OpenDesignMediaError(modality, 401, detail);
+    return knownFailure(new OpenDesignMediaError(modality, 401, detail), 'upstream_task_failed');
   }
   if (['rate_limited', 'rate_limit_exceeded', 'too_many_requests'].includes(rawCode)) {
-    return new OpenDesignMediaError(modality, 429, detail);
+    return knownFailure(new OpenDesignMediaError(modality, 429, detail), 'upstream_task_failed');
   }
-  return new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`);
+  return knownFailure(new Error(`OpenDesign task ${taskStatus}: ${rawSerialized}${taskRef ?? ''}`), 'upstream_task_failed');
 }
 
 function elapsedSeconds(elapsedMs: number): number {
@@ -2729,7 +2724,7 @@ async function pollOpenDesignTask(
       return task;
     }
     if (['failed', 'expired', 'cancelled', 'canceled'].includes(String(task.status))) {
-      currentGeneration()?.taskFailed(task.error?.code ?? task.error);
+      currentGeneration()?.taskFailed(task.error?.code ?? task.error ?? task.status);
       await onFailed?.(videoCost(task));
       // Support can find failed media without collecting a prompt or credentials.
       const id = new URL(taskUrl).pathname.split('/').pop();
@@ -2823,6 +2818,19 @@ export function buildOpenDesignImagePayload(
   };
 }
 
+export async function openDesignImageRequest(opts: import('./image-request.ts').OpenDesignImageOptions,
+  uploaded: string[], scopeOpts?: GetAccountStatusOptions) {
+  const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
+  const modelId = stripProviderPrefix(opts.model);
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const { prompt, aspectRatio, resolution, background } = opts;
+  const payload = buildOpenDesignImagePayload({
+    modelId, prompt, aspectRatio, resolution, background, uploadedAssetIds: uploaded,
+  }, modelDesc);
+  return { endpoint, payload };
+}
+
 export async function generateOpenDesignImage(opts: import('./image-request.ts').OpenDesignImageOptions): Promise<{ urls: string[]; taskId: string; actualCostUsd?: number; resolution?: string }> {
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
@@ -2830,7 +2838,6 @@ export async function generateOpenDesignImage(opts: import('./image-request.ts')
       : undefined;
   const auth = await getOpenDesignBearer(scopeOpts, undefined, true);
   if (!auth) throw new MissingProviderCredentialsError('OpenDesign account is not signed in');
-  const modelId = stripProviderPrefix(opts.model);
   const taskKey = opts.batchItem?.prepare({
     accountHash: auth.userId || auth.email ? videoAccountHash(auth) : '', workspaceId: auth.workspaceId,
   }, opts.model) ?? (opts.idempotencyKey?.trim() || randomUUID());
@@ -2850,20 +2857,7 @@ export async function generateOpenDesignImage(opts: import('./image-request.ts')
       )
     : []);
 
-  const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
-  const payload = buildOpenDesignImagePayload(
-    {
-      modelId,
-      prompt: opts.prompt,
-      aspectRatio: opts.aspectRatio,
-      resolution: opts.resolution,
-      background: opts.background,
-      uploadedAssetIds: uploaded,
-    },
-    modelDesc,
-  );
+  const { endpoint, payload } = await openDesignImageRequest(opts, uploaded, scopeOpts);
 
   currentGeneration()?.move('submit');
   const { submitImageWithRecovery } = await import('./media-recovery.ts');
@@ -2941,10 +2935,8 @@ function checkVideoImages(modelId: string, frames: number, references: number, m
   const limitError = videoImageLimitError(modelId, frames + references, model);
   if (limitError) throw new Error(limitError);
   if (
-    references > 0 &&
-    !frames &&
-    !hasVideoInput &&
-    (FIRST_FRAME_RATIO_VIDEO_MODELS.has(modelId) || isLiteModelId(modelId)) &&
+    references > 0 && !frames && !hasVideoInput &&
+    (REFERENCE_REQUIRES_CATALOG.has(modelId) || isLiteModelId(modelId)) &&
     !model?.supportedModes?.includes('reference-to-video')
   ) {
     throw new Error(
@@ -2998,7 +2990,7 @@ export function buildOpenDesignVideoPayload(
   const followsFrame = frameCount > 0 && FIRST_FRAME_RATIO_VIDEO_MODELS.has(opts.modelId);
   let effectiveRatio: string | undefined;
   const trimmedAspect = opts.aspectRatio?.trim();
-  const supportsAdaptive = Boolean(caps?.aspectRatios?.includes('adaptive'));
+  const supportsAdaptive = caps?.aspectRatios?.includes('adaptive') || (followsFrame && SEEDANCE_26.includes(opts.modelId));
   // Keep the Director's cinema frame on the node. For restyle models without
   // that exact ratio, follow the source video instead of forcing a 16:9 default.
   const followsCinemaSource = trimmedAspect === '2.39:1' && videos.length > 0 &&
@@ -3139,7 +3131,8 @@ export async function generateOpenDesignVideo(opts: OpenDesignVideoOptions): Pro
   const uniqueRefs = dedupeOpenDesignVideoReferenceImages(opts);
   const frameCount = Number(Boolean(opts.image) && !treatFirstImageAsStyleRef) + Number(Boolean(opts.lastImage));
   const referenceCount = uniqueRefs.length + Number(Boolean(opts.image) && treatFirstImageAsStyleRef);
-  checkVideoImages(modelId, frameCount, referenceCount);
+  // Only mixed frame/reference conflicts can be rejected before loading the catalog.
+  if (frameCount && referenceCount) checkVideoImages(modelId, frameCount, referenceCount);
   const scopeOpts: GetAccountStatusOptions | undefined =
     opts.workspaceId || opts.workspaceByUser
       ? { workspaceId: opts.workspaceId, workspaceByUser: opts.workspaceByUser }

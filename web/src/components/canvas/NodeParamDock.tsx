@@ -7,6 +7,7 @@ import { FrameInput, FrameConflict, useRunInput } from './RunInput';
 import { connectedSources, timelineSources } from '@shared/stitch-sources';
 import { timelineStitchOptions } from '../workbenches/videoeditor/timelinePreflight';
 import { connectedStitchHint, StitchNotice } from '../common/StitchNotice';
+import { FalReferenceHint } from './FalReferenceHint';
 import { DockImageMask } from './DockImageMask';
 import { LoginButton } from '../common/LoginButton';
 import { alternativeModelPatch } from '../../../../shared/model-alternatives.ts';
@@ -18,6 +19,7 @@ import { resolveMappedOpenDesignModel, shouldShowCatalogErrorNotice } from './no
 import React, { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { animateSpinner } from '@/utils/animateSpinner';
+import { formatUserError } from '@/utils/errorDisplay';
 import RiAddLine from 'open-design-ui/icons/add-line';
 import RiAiGenerate3dLine from 'open-design-ui/icons/ai-generate-3d-line';
 import RiArrowDownSLine from 'open-design-ui/icons/arrow-down-s-line';
@@ -89,7 +91,7 @@ import {
   validateCanvasNodeMediaHealth,
 } from '@shared/node-validation';
 import { resolveEffectiveNodeSpecs } from '@shared/canvas-node-specs';
-import { dockSpecChoices, reconcileDockSelection } from './dockSpecChoices';
+import { dockEstimateNode, dockSpecChoices, reconcileDockSelection } from './dockSpecChoices';
 import {
   canonicalizeVideoMode,
   isModelAvailable,
@@ -158,6 +160,7 @@ import {
 import { ImageSpecPopoverContent, VideoSpecPopoverContent } from './DockSpecControls';
 import { DockAudioSpecSection } from './DockAudioSpecSection';
 import { DockPortraitHint } from './DockPortraitHint';
+import { CharacterLockAmbiguity } from './CharacterLockAmbiguity';
 import { RatioGlyph } from './RatioGlyph';
 import { MediaRetryActions, useMediaRetry } from './MediaRetryActions';
 import { useDockCostLabel } from './useDockCostLabel';
@@ -872,11 +875,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const activeCanvasId = useAppStore((s) => s.activeCanvasId);
   const projectAspectRatio = useAppStore(s => s.getActiveProject()?.aspectRatio);
   const activeProjectEntities = useAppStore((s) => s.getActiveProject()?.entities);
-  const canvasMediaHealth = useAppStore((s) =>
-    activeProjectId && activeCanvasId
-      ? s.canvasMediaHealth[`${activeProjectId}:${activeCanvasId}`]
-      : undefined,
-  );
+  const canvasMediaHealth = useAppStore(s => activeProjectId && activeCanvasId
+    ? s.canvasMediaHealth[canvasKey(activeProjectId, activeCanvasId)] : undefined);
   const refreshCanvasMediaHealth = useAppStore((s) => s.refreshCanvasMediaHealth);
   const selectNodeTake = useAppStore((s) => s.selectNodeTake);
   const takes = node.data.takeHistory ?? [];
@@ -893,7 +893,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   const stitchCanvas = useAppStore((s) => s.stitchCanvas);
   const openDirector3D = useAppStore((s) => s.openDirector3D);
   const openVideoEditor = useAppStore((s) => s.openVideoEditor);
-  const uploadAsset = useAppStore((s) => s.uploadAsset);
   const pushToast = useAppStore((s) => s.pushToast);
   const pushHistorySnapshot = useAppStore((s) => s.pushHistorySnapshot);
   const requestFocusNode = useAppStore((s) => s.requestFocusNode);
@@ -1445,20 +1444,25 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     );
   };
 
-  const handleUploadToNode = async (files: FileList | null) => {
-    if (!files || files.length === 0 || !activeProjectId) return;
-    try {
-      const uploaded = [];
-      for (const f of Array.from(files)) {
-        const asset = await uploadAsset(activeProjectId, f, { role: 'reference' });
+  const handleUploadToNode = async (input: HTMLInputElement) => {
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    if (files.length === 0 || !activeProjectId) return;
+    const uploaded: AssetRef[] = [], failed: string[] = [];
+    for (const file of files) {
+      try {
+        const asset = await useAppStore.getState().uploadAsset(activeProjectId, file, { role: 'reference' });
         uploaded.push(videoReferenceAsset(asset, activeVideoMode));
+      } catch (error) {
+        failed.push(`${file.name} (${formatUserError(error, locale, { context: 'toast' })})`);
       }
-      const prevInputs = node.data.inputAssets ?? [];
-      updateNode(node.id, { inputAssets: [...prevInputs, ...uploaded] });
-      pushToast(isZh ? `已添加 ${uploaded.length} 个参考素材` : `Attached ${uploaded.length} asset(s)`, 'success');
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : 'Upload failed', 'error');
     }
+    const state = useAppStore.getState();
+    if (state.activeProjectId !== activeProjectId || state.activeCanvasId !== activeCanvasId) return;
+    const latestNode = state.getActiveCanvas()?.nodes.find((n) => n.id === node.id);
+    if (!latestNode) return;
+    if (uploaded.length) updateNode(node.id, { inputAssets: [...(latestNode.data.inputAssets ?? []), ...uploaded] });
+    pushToast({ formatted: translations.referenceUploadResult(uploaded.length, failed) }, failed.length ? 'error' : 'success');
   };
 
   const insertReference = (
@@ -2075,7 +2079,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
   );
   const costId = React.useId();
   const estimate = useDockCostLabel({
-    node: effectiveSpecNode, canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
+    node: dockEstimateNode(node, effectiveSpecNode), canvas, models, modelId, model: effectiveModel, promptLength: billableLength, atlasHasApiKey,
     retryCount: media.retry && media.retry !== 'error' && media.retry.state === 'partial' ? media.retry.remaining : undefined,
     blocked: isRunBlocked || !!recoverEdit || (hasScriptShots && selectedMode === 'manual'), catalogReady: nodeModelCheck.catalogState === 'ready',
   });
@@ -2458,13 +2462,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
     >
       {embedded && <LazyStyle id="dock-semantics" css={dockSemanticsCss} />}
       <div className={cn('otv-param-dock otv-param-dock-slim', isVisualNode && 'otv-visual-dock', sync && 'otv-sync-dock')} data-catalog-state={nodeModelCheck.catalogState}>
-        <input
-          ref={uploadRef}
-          type="file"
-          multiple
-          accept="image/*,video/*,audio/*"
-          style={{ display: 'none' }}
-          onChange={(e) => void handleUploadToNode(e.target.files)}
+        <input ref={uploadRef} type="file" multiple accept="image/*,video/*,audio/*"
+          style={{ display: 'none' }} onChange={(e) => void handleUploadToNode(e.currentTarget)}
         />
 
         {isVisualNode && !sync && (
@@ -3318,7 +3317,6 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           />
         )}
         </div>
-
         {strictVideoMode === 'lipsync' && <LipsyncService node={node} currentModel={currentModel} providers={providers} models={models} disabled={isRunning}
             onSelect={m => selectModel(m, lipsyncServicePatch(node, m))} />}
         {referencePatch ? (
@@ -3328,7 +3326,7 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
           <div role="alert" className="otv-dock-status-banner" data-testid="dock-lipsync-conflict">
             {conflict.message}
           </div>
-        )}
+        )}<CharacterLockAmbiguity canvas={canvas} node={node} entities={activeProjectEntities} />
         {mediaIssue && (
           <div role="alert" className="otv-dock-status-banner" data-testid="dock-invalid-media-banner">
             <div className="otv-muted">{mediaIssue.message}</div>
@@ -3363,6 +3361,8 @@ const StandardNodeParamDock: React.FC<NodeParamDockProps> = ({
             )}
           </div>
         )}
+        {!embedded && !isRunning && !media.retry && !isRunBlocked && !validationIssue && node.type === 'image' &&
+          effectiveModel?.providerKind === 'fal' && <FalReferenceHint node={node} model={effectiveModel} />}
         {invalidUpscale && <div role="alert" className="otv-muted">{upscaleWarning}</div>}
         {takes[currentTake]?.upscaleNeedsReview && <div role="alert" className="otv-muted">{translations.videoUpscale.checkOutput}</div>}
         {!nodeModelCheck.ready && !catalogPending && nodeModelCheck.kind !== 'input_image_rejected' && (

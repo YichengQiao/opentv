@@ -14,6 +14,8 @@ import { enStageActors, enStageRecording } from './stage3d.ts';
 import { openskydiveEn, voiceCompanionEn, voiceLauncherEn } from './openskydive.ts';
 import { BRAND } from '../../../shared/brand.ts';
 export const en = {
+  agentNoLongerSelectable: 'This Agent can no longer be selected',
+  cannotSetDefaultAgent: 'Cannot be set as the default Agent',
   canvasGroup: {
     selection: (count: number) => `${count} nodes selected`, duplicate: 'Duplicate', runSelected: 'Run Selected',
     search: 'Search groups, nodes, prompts or models…',
@@ -38,6 +40,9 @@ export const en = {
     confirm: 'The service may charge for this task. Send both files for Lip-Sync?',
     unavailable: 'Choose a configured Lip-Sync service and model that accept video and voice input.',
   },
+  falReferencePlan: (first: string | undefined, omitted: string) => first
+    ? `This Fal request allows one reference image. We plan to send the first image (${first}) and omit the character images for ${omitted}.`
+    : `We plan to send only text to Fal, without the character images for ${omitted}.`,
   imageExpand: {
     action: 'AI expand',
     hint: 'Drag an edge or a corner, or pick a ratio. The picture you have stays as it is; AI paints the area around it.',
@@ -92,6 +97,10 @@ export const en = {
   scultaSetup: scultaSetup['en-US'],
   invalidScultaOutput: (format: string) => `The modeling tool produced an invalid ${format} file. Nothing was saved. Check the tool version and try again.`,
   emptyScultaOutput: (format: string) => `The generated ${format} file is empty. Nothing was saved. Check the model and try again.`,
+  referenceUploadResult: (count: number, failed: string[]) => {
+    const added = count ? `Attached ${count} reference${count === 1 ? '' : 's'}.` : '';
+    return failed.length ? `${added} Could not upload ${failed.join(', ')}`.trim() : added;
+  },
   videoReferences: {
     title: 'Video & audio links', done: 'Done', saved: 'Links are saved with this project. Do not include credentials.',
     video: 'Reference video', audio: 'Reference audio', add: 'Add link', remove: 'Remove', earlier: 'Move up',
@@ -406,6 +415,14 @@ export const en = {
     cancelJob: 'Cancel',
     recheckMedia: 'Recheck media',
     replaceMedia: 'Replace media',
+    characterLockTitle: 'Choose the character for this lock',
+    characterLockHint: 'Several characters share an ID. Choose one for this shot. Other shots will still need a choice.',
+    characterLockProject: 'Apply to every shot on every canvas',
+    characterLockConfirm: (name: string, id: string) => `Use ${name} for every shot locked to “${id}” on every canvas in this project? All other characters sharing this ID will keep their assets under new IDs. This skips individual shot choices.`,
+    characterLockUse: (name: string) => `Use ${name}`,
+    characterLockCandidateVoice: (name: string, voice: string) => `${name} (voice: ${voice})`,
+    characterLockCandidateNoVoice: (name: string) => `${name} (no voice)`,
+    characterLockUpdated: 'Character lock resolved.',
     nodeList: 'Nodes',
     materialSquare: 'Materials',
     assetLibrary: 'Assets',
@@ -419,6 +436,10 @@ export const en = {
     runAll: 'Run Workflow',
     regenerate: 'Regenerate',
     regenerateNodes: (count: number) => `Regenerate ${count} Nodes`,
+    splitGrid2x2: 'Split 2×2 Grid',
+    splitGrid3x3: 'Split 3×3 Grid',
+    splitGridDone: (count: number) => `Split into ${count} image nodes`,
+    splitGridFailed: 'Failed to split grid image',
     regenerateNodeHint: (reason?: string) =>
       `${reason || 'Inputs changed'}. Regenerate only this node.`,
     presetsSelectedSingle: '1 preset selected',

@@ -7,6 +7,7 @@ import { localFailure, localFileFailure, localResponseError } from './local-diag
 import { buildComfyImageWorkflow, prepareComfyImageWorkflow, prepareComfyVideoWorkflow, frameDownloads, type ComfyPromptOptions, type PreparedImageWorkflow, type VideoFrameInputs } from './comfy-workflow.ts';
 import { BRAND } from '../../shared/brand.ts';
 import { probeComfyVideo, localModelCount } from './local-probe.ts';
+import { fetchLocalOutput } from './local-output-download.ts';
 import { readDirectVideoOutputs, readLocalVideoDownload, type LocalVideoJob } from './local-video-output.ts';
 import { reserveH3 } from '../storage-maintenance.ts';
 import { runCommand as execFileAsync, spawnManaged as spawn, stopAndCloseChild } from '../child-processes.ts';
@@ -39,7 +40,7 @@ import {
   readComfyUploadName,
   comfyPromptNodeLabel,
   extractComfyOutputs,
-  collectComfyOutputBatch,
+  collectComfyOutputs,
   readComfyHistoryEntry,
 } from './comfy-output.ts';
 import { localVideoJobState } from './local-video-job.ts';
@@ -102,7 +103,7 @@ export interface LocalImageGenerationOptions {
 }
 
 export interface LocalGenerationResult {
-  outputs: LocalMediaOutput[];
+  outputs: LocalMediaOutput[]; leftOutMovie?: boolean;
   predictionId?: string;
 }
 
@@ -489,27 +490,22 @@ async function runComfyPromptAndDownload(opts: ComfyPromptOptions): Promise<Loca
   });
 
   const items = frameDownloads(outputItems, opts);
-  const outputs = await collectComfyOutputBatch(opts, items, !!opts.preferImages, opts.signal, async item => {
+  const result = await collectComfyOutputs(items, !!opts.preferImages, opts.signal, async item => {
     const qs = new URLSearchParams({
       filename: item.filename,
       subfolder: item.subfolder || '',
       type: item.type || 'output',
     });
     const sourceUrl = `${opts.baseUrl}/view?${qs.toString()}`;
-    const viewRes = await fetch(sourceUrl, {
+    const response = await fetchLocalOutput(sourceUrl, {
       method: 'GET',
       headers: buildAuthHeaders(opts.apiKey),
       signal: withTimeout(opts.signal, 120_000),
     });
-    if (!viewRes.ok) {
-      await viewRes.body?.cancel();
-      throw localResponseError(viewRes.status, `Failed to download local output (HTTP ${viewRes.status})`, 'output');
-    }
-    const header = viewRes.headers.get('content-type');
-    return { buffer: Buffer.from(await viewRes.arrayBuffer()), header, sourceUrl, status: viewRes.status };
-  });
+    return { response, sourceUrl };
+  }, opts);
   await opts.onProgress?.('Local generation complete');
-  return { outputs, predictionId: promptId };
+  return { ...result, predictionId: promptId };
 }
 
 async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promise<LocalGenerationResult> {
@@ -562,7 +558,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
 
     const state = localVideoJobState('SGLang', job.status, phase);
     if (state !== 'pending') {
-      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetch(url, {
+      const outputs = await readDirectVideoOutputs(job, 'SGLang', baseUrl, opts.signal, (url, sameOrigin) => fetchLocalOutput(url, {
         headers: buildAuthHeaders(sameOrigin ? opts.apiKey : undefined),
         signal: withTimeout(opts.signal, 120_000),
       }));
@@ -576,7 +572,7 @@ async function generateViaSglangVideo(opts: LocalVideoGenerationOptions): Promis
     if (state === 'completed') {
       // OpenAI Videos API fallback: GET /v1/videos/{id}/content
       const contentUrl = `${videosUrl}/${encodeURIComponent(jobId)}/content`;
-      const contentRes = await fetch(contentUrl, {
+      const contentRes = await fetchLocalOutput(contentUrl, {
         method: 'GET',
         headers: buildAuthHeaders(opts.apiKey),
         signal: withTimeout(opts.signal, 120_000),

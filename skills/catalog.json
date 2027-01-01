@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "namespace": "opentv-skills",
-  "catalogVersion": "4396a1f7c07567fc",
-  "generatedAt": "2026-12-26T17:52:39.916Z",
+  "catalogVersion": "d2f16ea67910851d",
+  "generatedAt": "2026-12-29T21:01:38.710Z",
   "hostedBaseUrl": "https://releases.open-design.ai/open-tv/skills",
   "categories": [
     {
@@ -1284,6 +1284,81 @@
       "coverImage": "assets/cover.webp"
     },
     {
+      "id": "turkish-drama-adaptation",
+      "resourceSlug": "turkish-drama-adaptation",
+      "slashCommand": "/turkish-adaptation",
+      "version": "1.0.0",
+      "category": "short-drama",
+      "mediaType": "text",
+      "executionBoundary": "plan-only",
+      "triggersGenerationCost": false,
+      "estimatedCostHint": "$0.00 (纯文本改编分镜)",
+      "titleZh": "土耳其语短剧改编",
+      "titleEn": "Turkish Short-Drama Adaptation",
+      "summaryZh": "把短剧剧本改编为自然的土耳其语口语对白，确定 sen/siz 与称呼，并让台词和字幕符合镜头时长。",
+      "summaryEn": "Adapt short-drama scripts into spoken Turkish with a clear sen/siz choice, the right form of address, and lines and subtitles that fit the shot.",
+      "applicableScenariosZh": [
+        "把英文或中文短剧剧本改编为土耳其语对白",
+        "用 sen 与 siz 的切换表现人物关系的变化"
+      ],
+      "applicableScenariosEn": [
+        "Adapt an English or Chinese short-drama script into Turkish dialogue",
+        "Show a change in a relationship through a switch between sen and siz"
+      ],
+      "requiredInputsZh": [
+        "一段剧本或场景大纲，注明人物关系和必须保留的结局"
+      ],
+      "requiredInputsEn": [
+        "A script or scene premise with the character relationships and the ending to keep"
+      ],
+      "expectedDeliverablesZh": [
+        "称谓关系表、附释义和音节数的逐句土耳其语改编、带时间码的分镜字幕表，以及一句备选的称谓切换台词"
+      ],
+      "expectedDeliverablesEn": [
+        "Register map, line-by-line Turkish adaptation with glosses and syllable counts, timed shot and subtitle table, and one alternate switch line"
+      ],
+      "starterPromptZh": "请把下面这场 15 秒短剧改编为自然的土耳其语竖屏分镜，标明每个人物用 sen 还是 siz，并核对音节数和字幕长度。",
+      "starterPromptEn": "Adapt this 15-second vertical drama into spoken Turkish. Mark who says sen and who says siz, and check syllable counts and subtitle length.",
+      "mcpTools": [],
+      "recommendedModels": [
+        "deepseek-ai/deepseek-v4.1-flash",
+        "xiaomi/mimo-v2.6-pro"
+      ],
+      "aspectRatios": [
+        "9:16"
+      ],
+      "tags": [
+        "土耳其语短剧",
+        "称谓",
+        "口型同步",
+        "Turkish",
+        "Localization"
+      ],
+      "author": {
+        "name": "binqo0",
+        "official": false
+      },
+      "featured": false,
+      "entryFile": "SKILL.md",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 5415,
+          "sha256": "2783646b9134e814742a89325ab632a1182ba6a822fe4b3eeb9f346f6f9285fb",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/2783646b9134e814742a89325ab632a1182ba6a822fe4b3eeb9f346f6f9285fb"
+        },
+        {
+          "path": "assets/cover.webp",
+          "bytes": 32082,
+          "sha256": "7da2432476849a53606fe4f2c5747b18e1b30c6392dedcb22a822a030c793fdc",
+          "mediaType": "image/webp",
+          "objectKey": "objects/7da2432476849a53606fe4f2c5747b18e1b30c6392dedcb22a822a030c793fdc"
+        }
+      ],
+      "coverImage": "assets/cover.webp"
+    },
+    {
       "id": "anime-keyframe-motion-director",
       "resourceSlug": "anime-keyframe-motion-director",
       "slashCommand": "/anime-motion",
@@ -1917,6 +1992,108 @@
           "sha256": "0e3d4e30046222ca12db85125e31f48b076703c5a31c6ea449e437416026dd89",
           "mediaType": "image/webp",
           "objectKey": "objects/0e3d4e30046222ca12db85125e31f48b076703c5a31c6ea449e437416026dd89"
+        }
+      ],
+      "coverImage": "assets/cover.webp"
+    },
+    {
+      "id": "youtube-release-package",
+      "resourceSlug": "youtube-release-package",
+      "slashCommand": "/youtube-package",
+      "version": "1.0.0",
+      "category": "workflow-ops",
+      "mediaType": "text",
+      "executionBoundary": "plan-only",
+      "triggersGenerationCost": false,
+      "estimatedCostHint": "$0.00 (纯文本发布文案)",
+      "titleZh": "YouTube 发布文案包",
+      "titleEn": "YouTube Release Package",
+      "summaryZh": "根据成片撰写并检查 YouTube 标题、封面文字、简介、标签和章节，并挑选适合单独发布的 Shorts 片段。",
+      "summaryEn": "Write and check the YouTube title, thumbnail words, description, tags and chapters for a finished film, and pick the parts that work alone as Shorts.",
+      "applicableScenariosZh": [
+        "为已合成的短片或剧集准备 YouTube 发布文案",
+        "从较长的剧集中挑选可独立观看的 Shorts 片段",
+        "解读 YouTube 观众留存数据导出文件"
+      ],
+      "applicableScenariosEn": [
+        "Prepare the YouTube text for a stitched film or episode",
+        "Choose the parts of a longer episode that stand alone as Shorts",
+        "Read a YouTube audience retention export"
+      ],
+      "requiredInputsZh": [
+        "成片的分镜时长与字幕文件（与成片同名的 .srt）"
+      ],
+      "requiredInputsEn": [
+        "Shot durations and the subtitle file (.srt) of the finished film"
+      ],
+      "expectedDeliverablesZh": [
+        "三个备选标题及理由、封面文字、含章节的简介、标签、Shorts 起止时间，以及逐项检查结果"
+      ],
+      "expectedDeliverablesEn": [
+        "Three titles with reasons, thumbnail words, a description with chapters, tags, Shorts start and end times, and a pass or fail checklist"
+      ],
+      "starterPromptZh": "请根据这个项目的成片和字幕准备 YouTube 发布文案：三个标题、封面文字、简介、标签和章节，并逐项检查是否符合 YouTube 的限制。",
+      "starterPromptEn": "Prepare the YouTube package for this finished project from its shots and subtitles: three titles, thumbnail words, description, tags and chapters. Check each against YouTube's limits.",
+      "mcpTools": [
+        "opentv_get_canvas",
+        "opentv_get_node"
+      ],
+      "recommendedModels": [
+        "deepseek-ai/deepseek-v4.1-flash",
+        "xiaomi/mimo-v2.6-pro"
+      ],
+      "aspectRatios": [
+        "16:9",
+        "9:16"
+      ],
+      "tags": [
+        "YouTube",
+        "Shorts",
+        "发布",
+        "章节",
+        "Publishing"
+      ],
+      "author": {
+        "name": "Tosyne007",
+        "official": false
+      },
+      "featured": false,
+      "entryFile": "SKILL.md",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 4925,
+          "sha256": "ea5ec59c8ec4edffd6cb890e41ff603c29017c14276e574756fd8ed0e923c069",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/ea5ec59c8ec4edffd6cb890e41ff603c29017c14276e574756fd8ed0e923c069"
+        },
+        {
+          "path": "assets/cover.webp",
+          "bytes": 8422,
+          "sha256": "a35bc7fc16af620f6930f86e5985c32782038a3448014475d84fcbfc4c019633",
+          "mediaType": "image/webp",
+          "objectKey": "objects/a35bc7fc16af620f6930f86e5985c32782038a3448014475d84fcbfc4c019633"
+        },
+        {
+          "path": "references/license.md",
+          "bytes": 1131,
+          "sha256": "85e947f770a85137000f5ff994e039ba61c3d3555d4c3b77d32a9c4d0cd2d0b7",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/85e947f770a85137000f5ff994e039ba61c3d3555d4c3b77d32a9c4d0cd2d0b7"
+        },
+        {
+          "path": "references/retention.md",
+          "bytes": 1156,
+          "sha256": "f3c60ea56bdb4dfec3e8be321478ade022a7882189d298b03e5d7e08a17ed734",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/f3c60ea56bdb4dfec3e8be321478ade022a7882189d298b03e5d7e08a17ed734"
+        },
+        {
+          "path": "references/shorts.md",
+          "bytes": 965,
+          "sha256": "ce4c185b625bf63d581dbf081a2ca17c95b78c9ab0bc09cdc224a5a08e18b8e6",
+          "mediaType": "text/markdown; charset=utf-8",
+          "objectKey": "objects/ce4c185b625bf63d581dbf081a2ca17c95b78c9ab0bc09cdc224a5a08e18b8e6"
         }
       ],
       "coverImage": "assets/cover.webp"

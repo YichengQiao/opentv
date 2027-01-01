@@ -133,7 +133,7 @@ jobs:
                   ;;
               esac
               case "$file" in
-                README.md|README.zh-CN.md|README.zh-TW.md|README.ja.md|README.ko.md|README.id.md|README.th.md|README.tr.md|README.es.md|README.de.md|README.pt-BR.md|install.md)
+                README.md|README.zh-CN.md|README.zh-TW.md|README.ja.md|README.ko.md|README.id.md|README.th.md|README.tr.md|README.es.md|README.de.md|README.pt-BR.md|README.vi.md|install.md)
                   run_readme=true
                   ;;
               esac
@@ -209,7 +209,7 @@ jobs:
           }
 
           # Guard README-only PRs with the fast README checks instead of full FFmpeg/Chrome/product builds.
-          for doc in README.md README.zh-CN.md README.zh-TW.md README.ja.md README.ko.md README.id.md README.th.md README.tr.md README.es.md README.de.md README.pt-BR.md install.md; do
+          for doc in README.md README.zh-CN.md README.zh-TW.md README.ja.md README.ko.md README.id.md README.th.md README.tr.md README.es.md README.de.md README.pt-BR.md README.vi.md install.md; do
             detect_scope "$doc"
             echo "$doc alone: run_core=$run_core run_readme=$run_readme"
             [[ "$run_readme" == true ]]
@@ -463,7 +463,13 @@ jobs:
             ffmpeg_path=$(command -v ffmpeg)
             ffprobe_path=$(command -v ffprobe)
           else
-            sudo apt-get update -qq -o Acquire::Languages=none
+            # A download occasionally crawls for 5 to 16 minutes while other jobs need seconds.
+            # Cut off and retry only the download, never the installation.
+            download_ffmpeg() {
+              sudo timeout 60 apt-get update -qq -o Acquire::Languages=none &&
+                sudo timeout 60 apt-get install -y -qq --no-install-recommends --download-only ffmpeg
+            }
+            download_ffmpeg || download_ffmpeg || sudo apt-get update -qq -o Acquire::Languages=none
             sudo apt-get install -y -qq --no-install-recommends ffmpeg
             has_fixture_encoders /usr/bin/ffmpeg
             /usr/bin/ffprobe -version >/dev/null
@@ -490,7 +496,8 @@ jobs:
 
       - name: Run offline Node tests
         if: needs.scope.outputs.run_core != 'false'
-        timeout-minutes: 15
+        # Slow runners have needed close to 15 minutes. A hung test still stops after 4.
+        timeout-minutes: 20
         env:
           OPENTV_TEST_ARTIFACTS: ${{ runner.temp }}/test-results
           OPENTV_SKIP_BROWSER_TESTS: '1'

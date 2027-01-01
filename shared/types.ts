@@ -6,8 +6,7 @@ export type { EditorSubtitleItem, SubtitleStyleKind } from './editor-subtitle.ts
 import type { TelemetryPreferences } from './telemetry-consent.ts';
 import type {
   AgentApproval, AgentChoiceCard, AgentChoiceCardResponse,
-  AgentDiscoveryKind,
-  AgentErrorCode,
+  AgentDiscoveryKind, AgentErrorCode,
   AgentFileOperation,
   AgentFollowUpMode,
   AgentMessagePhase, AgentModelOption, AgentPermissionMode, AgentSessionState,
@@ -105,7 +104,7 @@ export interface ProjectMetadata {
   coverAssetPath?: string;
   totalCostUsd: number;
   archivedTakeUsage?: TakeUsage[];
-  entities?: StoryEntity[];
+  entities?: import('./entity-references.ts').StoryEntity[];
   tags?: string[];
   adaptationMeta?: ProjectAdaptationMeta;
   sourceTemplateId?: string;
@@ -113,16 +112,7 @@ export interface ProjectMetadata {
   updatedAt: string;
 }
 
-export interface StoryEntity {
-  id: string;
-  name: string;
-  kind: 'character' | 'scene' | 'prop';
-  description: string;
-  visualPrompt: string;
-  voiceId?: string;
-  refAssetPath?: string;
-  refNodeId?: string;
-}
+export type { StoryEntity } from './entity-references.ts';
 
 export interface ConsistencyLock {
   locked: boolean;
@@ -388,6 +378,7 @@ export interface CanvasNodeData extends Record<string, unknown> {
   height?: number;
   presets?: NodeStylePresets;
   scriptShots?: ScriptShot[];
+  storyIdea?: string; // A manual storyboard prompt that differs from this is its visual brief. See withStoryIdea.
   adaptContinuity?: {
     assetId: string;
     status: 'observed' | 'unavailable';
@@ -944,7 +935,7 @@ export interface AgentSession {
 export interface WorkflowJob {
   nodeFailures?: import('./workflow-scope.ts').NodeFailure[];
   batchWarning?: number;
-  workflowJobId?: string;
+  workflowJobId?: string; dispatched?: boolean;
   videoDispatch?: { status: 'submitting' | 'stopped'; workspaceId?: string };
   videoTask?: Pick<VideoOrder, 'taskId' | 'workspaceId' | 'status' | 'actualCostUsd'>;
   /** Monotonic executor update sequence so delayed HTTP poll snapshots never overwrite newer state transitions. */
