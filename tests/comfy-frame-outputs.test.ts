@@ -44,10 +44,10 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
-  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches']) {
+  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches', 'partial previews']) {
     test(engine + ' preserves take numbers across incomplete ' + layout, async t => {
       const { graph, run, dir, service, providerId } = await fixture(t, engine);
-      const text = layout === 'text exports';
+      const text = layout === 'text exports', partial = layout === 'partial previews';
       const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
       const ids = ['save', 'one', 'two'];
       const isGif = (i: number) => layout === 'temporary GIFs' || (layout !== 'temporary movies' && i > 0);
@@ -58,7 +58,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         model: 'local-h3', prompt: 'shot', saveToPath: paths[0] }) : run('take' + ext(0));
       graph(text ? { save: movie('pair'), one: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } },
         two: animation('pair') } : Object.fromEntries(ids.map((id, i) => [id, { class_type: 'VHS_VideoCombine',
-          inputs: { images: ['pair', 0], save_output: false, format: isGif(i) ? 'image/gif' : 'video/h264-mp4' } }])));
+          inputs: { images: [partial && i === 1 ? 'first' : 'pair', 0], save_output: false,
+            format: isGif(i) ? 'image/gif' : 'video/h264-mp4' } }])));
       const files = ids.map((id, i) => ({ filename: id + ext(i), type: text ? 'output' : 'temp' }));
       const bodies = ids.map((_, i) => Buffer.from(isGif(i) ? gif : VALID_MP4_BUFFER));
       if (isGif(2)) bodies[2][16] = 0;
@@ -68,9 +69,8 @@ for (const engine of ['comfyui', 'freevideo']) {
         const { pathname, searchParams } = new URL(url);
         if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
         if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
-        if (pathname === '/history/job') return Response.json({ job: { outputs: {
-          save: { files: [files[0]] }, one, two: { files: [files[2]] },
-        } } });
+        const outputs = { save: { files: [files[0]] }, one, two: { files: [files[2]] } };
+        if (pathname === '/history/job') return Response.json({ job: { outputs } });
         const name = searchParams.get('filename')!;
         if (name === 'thumb.png') return new Response(new Uint8Array(makeValidPng()));
         const i = files.findIndex(file => file.filename === name);
@@ -92,13 +92,13 @@ for (const engine of ['comfyui', 'freevideo']) {
         for (replacement of [truncated, corrupt, makeValidPng()]) await blocked();
         replacement = undefined;
       }
-      await save();
+      assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
       assert.deepEqual(await read(), bodies);
       if (text) {
         one = { files: [{ filename: 'thumb.png' }] };
         assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
-      } else if (layout === 'temporary mixed batches') {
-        assert.deepEqual((await run('preview.gif')).outputs.map(file => file.buffer), bodies.slice(1));
+      } else if (partial || layout === 'temporary mixed batches') {
+        assert.deepEqual((await run('preview.gif')).outputs.map(file => file.buffer), bodies.slice(partial ? 2 : 1));
       }
     });
   }
@@ -106,11 +106,11 @@ for (const engine of ['comfyui', 'freevideo']) {
   for (const gifFirst of [false, true]) for (const layout of ['single', 'dedicated', 'mixed']) {
     const dedicated = layout !== 'single';
     const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
-    const source = layout + ' text savers';
-    test(engine + ' protects numbered ' + other + ' files with ' + source, async t => {
+    test(engine + ' protects numbered ' + other + ' files with ' + layout + ' text savers', async t => {
       const { graph, dir, service, providerId } = await fixture(t, engine);
       const saver = (gif: boolean) => gif ? animation('source') : movie('source');
       graph(dedicated ? { source: { class_type: 'Sampler', inputs: { prompt: '{{PROMPT}}' } },
+        latent: { class_type: 'SaveLatent', inputs: { samples: ['source', 0] } },
         save: saver(gifFirst), one: saver(!gifFirst), two: layout === 'mixed' ? generic : saver(!gifFirst) }
         : { save: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } } });
       const paths = ['take.' + main, 'take-2.' + other, 'take-3.' + other].map(name => join(dir, name));

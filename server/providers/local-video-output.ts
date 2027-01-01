@@ -38,6 +38,7 @@ async function requireDecoder(signal?: AbortSignal) {
 // Walk the block boundaries before asking FFmpeg to decode the image data.
 function completeGif(buffer: Buffer) {
   if (localImageMime(buffer) !== 'image/gif' || buffer.length < 13) return false;
+  const screenWidth = buffer.readUInt16LE(6), screenHeight = buffer.readUInt16LE(8);
   const palette = (flags: number) => flags & 0x80 ? 6 << (flags & 7) : 0;
   let offset = 13 + palette(buffer[10]), image = false;
   while (offset < buffer.length) {
@@ -45,9 +46,14 @@ function completeGif(buffer: Buffer) {
     if (block === 0x3b) return image && offset === buffer.length;
     if (block === 0x21) offset++; // extension label
     else if (block === 0x2c) {
+      // FFmpeg can clip an out-of-bounds frame or skip it with only a warning.
+      if (offset + 9 > buffer.length) return false;
+      const left = buffer.readUInt16LE(offset), top = buffer.readUInt16LE(offset + 2);
+      const width = buffer.readUInt16LE(offset + 4), height = buffer.readUInt16LE(offset + 6);
+      if (!width || !height || left + width > screenWidth || top + height > screenHeight) return false;
       offset += 9 + palette(buffer[offset + 8]); // descriptor and local color table
-      offset++; // LZW minimum code size
-      if (!buffer[offset]) return false;
+      const codeSize = buffer[offset++]; // GIF89a Appendix F, including two-color images
+      if (codeSize < 2 || codeSize > 8 || !buffer[offset]) return false;
       image = true;
     } else return false;
     while (buffer[offset]) offset += 1 + buffer[offset];

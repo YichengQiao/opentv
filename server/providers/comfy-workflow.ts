@@ -159,6 +159,7 @@ type FrameOutputs = {
 
 function outputKind(graph: Graph, node: ComfyNode, literal: ReturnType<typeof frameLiterals>): OutputKind | undefined {
   const { class_type: name, inputs } = node;
+  if (name === 'SaveLatent') return; // Intermediate samples never occupy a numbered media slot.
   if (name === 'SaveVideo' || name === 'SaveWEBM') return 'movie';
   if (name === 'SaveAnimatedGIF') return 'gif';
   if (name === 'SaveAnimatedWEBP' || name === 'SaveAnimatedPNG') return 'animation';
@@ -280,10 +281,12 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     const gifSavers = new Set(groups.get('gif')?.keys());
     const genericSavers = new Set(valid('generic'));
     const movieSavers = new Set([...valid('movie'), ...valid('custom'), ...genericSavers]);
+    // An explicit temporary GIF request downloads only primary savers. In a mixed
+    // batch even a first-frame preview occupies a slot alongside the movie.
+    const gifOnly = frames.preferGif && kind === 'temporaryGif';
     return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
-      // frameDownloads isolates requested temporary GIFs from the movie previews.
-      temporaryMovies: new Set(frames.preferGif && kind === 'temporaryGif' ? [] : valid('temporaryMovie')),
-      temporaryGifs: new Set(valid('temporaryGif')) };
+      temporaryMovies: new Set(gifOnly ? [] : valid('temporaryMovie')),
+      temporaryGifs: gifOnly ? primary : new Set(groups.get('temporaryGif')?.keys()) };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
