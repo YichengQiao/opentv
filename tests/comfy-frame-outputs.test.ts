@@ -12,6 +12,7 @@ import { createWorkflowProviderAdapter, ProviderService } from '../server/provid
 import { makeValidPng, VALID_MP4_BUFFER } from './fixtures/media.ts';
 import { isolateLocalWorkflows } from './helpers/local-workflows.ts';
 
+const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
 const sources = {
   first: { class_type: 'LoadImage', inputs: { image: '{{FIRST_FRAME}}' } },
   last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
@@ -44,11 +45,12 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
-  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches', 'partial previews']) {
+  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches', 'partial previews',
+    'saved switched previews', 'temporary switched previews', 'saved generic previews', 'temporary generic previews']) {
     test(engine + ' preserves take numbers across incomplete ' + layout, async t => {
       const { graph, run, dir, service, providerId } = await fixture(t, engine);
-      const text = layout === 'text exports', partial = layout === 'partial previews';
-      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+      const text = layout === 'text exports', partial = layout.endsWith('previews');
+      const saved = text || layout.startsWith('saved');
       const ids = ['save', 'one', 'two'];
       const isGif = (i: number) => layout === 'temporary GIFs' || (layout !== 'temporary movies' && i > 0);
       const ext = (i: number) => isGif(i) ? '.gif' : '.mp4';
@@ -56,11 +58,15 @@ for (const engine of ['comfyui', 'freevideo']) {
       const read = () => Promise.all(paths.map(path => readFile(path)));
       const save = () => text ? service.generateVideo({ providerId, requiredProviderId: providerId,
         model: 'local-h3', prompt: 'shot', saveToPath: paths[0] }) : run('take' + ext(0));
-      graph(text ? { save: movie('pair'), one: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } },
-        two: animation('pair') } : Object.fromEntries(ids.map((id, i) => [id, { class_type: 'VHS_VideoCombine',
-          inputs: { images: [partial && i === 1 ? 'first' : 'pair', 0], save_output: false,
-            format: isGif(i) ? 'image/gif' : 'video/h264-mp4' } }])));
-      const files = ids.map((id, i) => ({ filename: id + ext(i), type: text ? 'output' : 'temp' }));
+      const combine = (i: number) => ({ class_type: 'VHS_VideoCombine', inputs: {
+        images: [partial && i === 1 ? 'first' : 'pair', 0], save_output: saved, format: isGif(i) ? 'image/gif' : 'video/h264-mp4',
+      } });
+      const oneSaver = layout.includes('generic') ? { class_type: 'CustomSaver', inputs: { images: ['first', 0], save_output: saved } }
+        : layout.includes('switched') ? { ...combine(1), inputs: { ...combine(1).inputs, format: ['fmt', 0] } } : combine(1);
+      graph(text ? { save: movie('pair'), one: { class_type: 'CustomSaver', inputs: { prompt: '{{PROMPT}}' } }, two: animation('pair') }
+        : { save: combine(0), one: oneSaver, two: combine(2), fmt: { class_type: 'ComfySwitchNode',
+          inputs: { switch: true, on_true: 'image/gif', on_false: 'video/h264-mp4' } } });
+      const files = ids.map((id, i) => ({ filename: id + ext(i), type: saved ? 'output' : 'temp' }));
       const bodies = ids.map((_, i) => Buffer.from(isGif(i) ? gif : VALID_MP4_BUFFER));
       if (isGif(2)) bodies[2][16] = 0;
       else bodies[2].write('iso2', 8);
@@ -97,7 +103,7 @@ for (const engine of ['comfyui', 'freevideo']) {
       if (text) {
         one = { files: [{ filename: 'thumb.png' }] };
         assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));
-      } else if (partial || layout === 'temporary mixed batches') {
+      } else if (!saved && (partial || layout === 'temporary mixed batches')) {
         assert.deepEqual((await run('preview.gif')).outputs.map(file => file.buffer), bodies.slice(partial ? 2 : 1));
       }
     });
@@ -117,7 +123,6 @@ for (const engine of ['comfyui', 'freevideo']) {
       const save = () => service.generateVideo({ model: 'local-h3', prompt: 'shot', providerId,
         requiredProviderId: providerId, saveToPath: paths[0] });
       const read = () => Promise.all(paths.map(path => readFile(path)));
-      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
       const a = gifFirst ? VALID_MP4_BUFFER : gif, b = Buffer.from(a);
       if (gifFirst) b.write('iso2', 8);
       else b[16] = 0;
@@ -176,7 +181,6 @@ for (const engine of ['comfyui', 'freevideo']) {
 
   test(engine + ' accepts a lone GIF under a synthetic history key without inferring a missing saver', async t => {
     const { graph, dir, run } = await fixture(t, engine);
-    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
     let key = 'result';
     t.mock.method(globalThis, 'fetch', async (url: string) => {
       const { pathname } = new URL(url);
@@ -204,7 +208,6 @@ for (const engine of ['comfyui', 'freevideo']) {
     const main = gifFirst ? 'gif' : 'mp4', other = gifFirst ? 'mp4' : 'gif';
     test(engine + ' preserves numbered ' + other + ' companions when a saver or download is missing: ' + source, async t => {
       const { graph, run, dir } = await fixture(t, engine);
-      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
       const companion = source === 'generic movies' ? (id: string) => ({ class_type: 'CustomSaver', inputs: { images: [id, 0] } })
         : gifFirst ? movie : animation;
       graph({ save: gifFirst ? animation('pair') : movie('pair'),
@@ -360,7 +363,6 @@ for (const engine of ['comfyui', 'freevideo']) {
     test(engine + ' preserves numbered movies across a failed save and retry: ' + source, async t => {
       const { graph, run, dir, service, providerId } = await fixture(t, engine);
       graph(nodes);
-      const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
       const movies = [1, 2, 3].map(id => Buffer.concat([VALID_MP4_BUFFER, Buffer.from([0, 0, 0, 9, 102, 114, 101, 101, id])]));
       let batch = movies, failed = '', failure: Response | undefined;
       t.mock.method(globalThis, 'fetch', async (url: string) => {
@@ -465,7 +467,6 @@ for (const engine of ['comfyui', 'freevideo']) {
   test(engine + ' keeps a checked generic movie ahead of saved GIFs in either history order', async t => {
     const { graph, check, run, dir } = await fixture(t, engine);
     const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
-    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
     const target = join(dir, 'take.mp4');
     let extra: Buffer | undefined;
     let gifFirst = false, thumbnail = false, filename = 'preview.gif';
@@ -598,7 +599,6 @@ for (const engine of ['comfyui', 'freevideo']) {
     const save = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
     const preview = { class_type: 'PreviewImage', inputs: { images: ['first', 0] } };
     const temporary = { class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format: 'image/gif', save_output: false } };
-    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
     const png = await readFile(image);
     const auto = () => service.generateVideo({ providerId, model, mode, image, lastImage, prompt: 'Shot' });
     let history: object, failure = '';

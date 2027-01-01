@@ -148,6 +148,8 @@ type FrameOutputs = {
   primary: Set<string>;
   checked: Map<string, boolean>;
   requireMovie: boolean;
+  savedPreviews: ReadonlySet<string>;
+  temporaryPreviews: ReadonlySet<string>;
   temporaryMovies: ReadonlySet<string>;
   temporaryGifs: ReadonlySet<string>;
   gifSavers: ReadonlySet<string>;
@@ -241,6 +243,7 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
   const literal = frameLiterals(graph);
   const groups = new Map<OutputKind, Map<string, string | undefined>>();
   const checked = new Map<string, boolean>();
+  const savedPreviews = new Set<string>(), temporaryPreviews = new Set<string>();
   for (const [id, node] of Object.entries(graph)) {
     const kind = outputKind(graph, node, literal);
     if (!kind) continue;
@@ -250,6 +253,13 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     if (!groups.has(kind)) groups.set(kind, new Map());
     groups.get(kind)!.set(id, missing);
     checked.set(id, !missing);
+    // A saver without all requested frames cannot supply a movie, but its
+    // downloaded GIF can still occupy a numbered slot. Its format may only
+    // become known at runtime. Explicit GIF savers are tracked separately.
+    if (missing && kind !== 'gif' && kind !== 'temporaryGif') {
+      const temporary = kind === 'temporaryMovie' || (kind === 'animation' && knownBoolean(graph, node.inputs.save_output) === false);
+      (temporary ? temporaryPreviews : savedPreviews).add(id);
+    }
   }
   // A requested GIF must use its own loaders, even alongside a saved movie.
   const gif = frames.preferGif ? priorities.find(key => (key === 'gif' || key === 'temporaryGif') && groups.has(key)) : undefined;
@@ -285,6 +295,7 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     // batch even a first-frame preview occupies a slot alongside the movie.
     const gifOnly = frames.preferGif && kind === 'temporaryGif';
     return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
+      savedPreviews, temporaryPreviews: gifOnly ? new Set() : temporaryPreviews,
       temporaryMovies: new Set(gifOnly ? [] : valid('temporaryMovie')),
       temporaryGifs: gifOnly ? primary : new Set(groups.get('temporaryGif')?.keys()) };
   }

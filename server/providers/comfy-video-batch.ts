@@ -27,6 +27,7 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
     const gifs = temporary ? savers?.temporaryGifs : savers?.gifSavers;
     const movies = temporary ? savers?.temporaryMovies : savers?.movieSavers;
     const pendingGifs = new Set(gifs);
+    const pendingPreviews = new Set(temporary ? frameOutputs?.temporaryPreviews : frameOutputs?.savedPreviews);
     const mixed = !!savers?.genericSavers.size && !!gifs?.size;
     const pendingMovies = new Set(movies && (temporary || movies.size > 1 || mixed) ? movies : []);
     let companionError: Error | undefined;
@@ -65,6 +66,7 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         }
         sources.set(url, ids);
         for (const id of ids) {
+          pendingPreviews.delete(id);
           (mimeType === 'image/gif' ? pendingGifs : pendingMovies).delete(id);
           if (savers?.genericSavers.has(id)) pendingMovies.delete(id);
         }
@@ -82,6 +84,7 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
           thumbnails++;
           for (const id of ids) {
             if (savers?.genericSavers.has(id)) pendingMovies.delete(id);
+            if (!candidate) pendingPreviews.delete(id);
             pending.delete(id);
           }
           remaining.delete(item);
@@ -105,7 +108,8 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
       if (companionError && (saved.length - thumbnails !== 2 || !loneMovie)) throw companionError;
       const missingGif = pendingGifs.size > 0;
       if (missingGif && (temporary || !loneMovie || gifs?.size !== 1)) throw incompleteBatch();
-      if (pendingMovies.size) throw incompleteBatch();
+      // A missing preview cannot shift a lone primary, only numbered takes.
+      if (pendingMovies.size || (selected.length > 1 && pendingPreviews.size)) throw incompleteBatch();
       if (preferGif === false || selected.length > 1 || companionError || missingGif) {
         for (const file of selected) if (file.mimeType.startsWith('video/')) await validateVideo(file.buffer, signal);
       }
