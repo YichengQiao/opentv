@@ -360,7 +360,7 @@ async function buildComfyVideoWorkflow(opts: {
 }): Promise<Record<string, unknown>> {
   const { LocalVideoError, addComfyVideoOutput } = await import('./local-video-preflight.ts');
   if (!opts.plan) throw new LocalVideoError('invalid_request');
-  const { freeVideoNode, checkpoint, output } = opts.plan;
+  const { freeVideoNode, checkpoint, output, omitImage } = opts.plan;
   const workflow: Record<string, unknown> = {};
   let nextId = 1;
   const allocId = () => String(nextId++);
@@ -375,9 +375,11 @@ async function buildComfyVideoWorkflow(opts: {
     loaders.set(image, link);
     return link;
   }
-  const firstFrameRef = opts.firstFrameName && loadImage(opts.firstFrameName);
-  const lastFrameRef = opts.lastFrameName && loadImage(opts.lastFrameName);
-  const refNodeRefs = opts.refImageNames.map(loadImage);
+  const imageInputs = {
+    ...(opts.firstFrameName && omitImage !== 'first_frame' ? { first_frame: loadImage(opts.firstFrameName) } : {}),
+    ...(opts.lastFrameName ? { last_frame: loadImage(opts.lastFrameName) } : {}),
+    ...(opts.refImageNames[0] && omitImage !== 'reference_image' ? { reference_image: loadImage(opts.refImageNames[0]) } : {}),
+  };
 
   if (freeVideoNode) {
     const genId = allocId();
@@ -391,9 +393,7 @@ async function buildComfyVideoWorkflow(opts: {
         num_frames: opts.frames,
         fps: opts.fps,
         seed: opts.seed,
-        ...(firstFrameRef ? { first_frame: firstFrameRef } : {}),
-        ...(lastFrameRef ? { last_frame: lastFrameRef } : {}),
-        ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
+        ...imageInputs,
       },
     };
     addComfyVideoOutput(workflow, allocId, output, { id: genId, fps: opts.fps });
@@ -420,9 +420,7 @@ async function buildComfyVideoWorkflow(opts: {
       frames: opts.frames,
       fps: opts.fps,
       seed: opts.seed,
-      ...(firstFrameRef ? { first_frame: firstFrameRef } : {}),
-      ...(lastFrameRef ? { last_frame: lastFrameRef } : {}),
-      ...(refNodeRefs[0] ? { reference_image: refNodeRefs[0] } : {}),
+      ...imageInputs,
     },
   };
   addComfyVideoOutput(workflow, allocId, output, { id: samplerId, fps: opts.fps });
@@ -769,8 +767,10 @@ export async function generateLocalVideo(
     WIDTH: width, HEIGHT: height, FRAMES: frames, FPS: fps, SEED: seed,
   }, env);
   const { comfyVideoPlan } = await import('./local-video-preflight.ts');
-  const references = custom ? opts.referenceImages ?? [] : builtInVideoInputs(opts).references;
-  const images = { first_frame: !!opts.image, last_frame: !!opts.lastImage, reference_image: references.length > 0 };
+  const builtIn = custom ? undefined : builtInVideoInputs(opts);
+  const references = builtIn?.references ?? opts.referenceImages ?? [];
+  const sharedFirst = builtIn?.variant === 'ref2va' && !!opts.image && references[0] === opts.image;
+  const images = { first_frame: !!opts.image, last_frame: !!opts.lastImage, reference_image: references.length > 0, sharedFirst };
   const plan = custom ? undefined : await comfyVideoPlan(baseUrl, buildAuthHeaders(opts.apiKey), opts.model, images, opts.signal);
   opts.signal?.throwIfAborted();
   await opts.beforeDispatch?.();

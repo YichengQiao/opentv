@@ -12,7 +12,8 @@ import { VALID_MP4_BUFFER, VALID_PNG_BUFFER } from './fixtures/media.ts';
 
 type Graph = Record<string, { class_type: string; inputs: Record<string, unknown> }>;
 
-async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '', frames?: Buffer[], model = 'local/minimax-h3-fl2va') {
+async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = '',
+  frames?: Buffer[], model = 'local/minimax-h3-fl2va', image?: Buffer) {
   const runtime = t.mock.property(process, 'env');
   runtime.env = { ...runtime.env, OPENTV_LOCAL_H3_WORKFLOW: spec };
   const sequence: string[] = [];
@@ -40,7 +41,7 @@ async function submit(t: TestContext, info: unknown, engine = 'comfyui', spec = 
   });
   const result = await generateLocalVideo({
     notes: 'engine=' + engine, model, prompt: 'test', duration: 2, seed: 42,
-    ...(model === 'local/minimax-h3-ref2va' ? { referenceImages: frames } :
+    ...(model === 'local/minimax-h3-ref2va' ? { image, referenceImages: frames } :
       { image: frames?.[0], lastImage: frames?.[1] }),
     beforeDispatch: async () => { sequence.push('dispatch'); },
   });
@@ -81,6 +82,57 @@ test('keeps a legacy generator when no node advertises frame inputs', async t =>
 });
 
 for (const engine of ['comfyui', 'freevideo']) {
+  for (const sampler of [false, true]) {
+    const generator = sampler ? 'MiniMaxH3Sampler' : 'FreeVideoGenerate';
+    for (const slot of ['reference_image', 'first_frame']) {
+      test(engine + ' reuses the Ref2VA image on ' + generator + ' with only ' + slot, async t => {
+        const graph = await submit(t, {
+          LoadImage: {}, SaveVideo, ...(sampler ? { MiniMaxH3Loader: {} } : {}),
+          [generator]: { output: ['VIDEO'], input: { required: { [slot]: ['IMAGE'] } } },
+        }, engine, '', [VALID_PNG_BUFFER], 'local/minimax-h3-ref2va', VALID_PNG_BUFFER);
+        const nodes = Object.values(graph);
+        assert.equal(nodes.filter(n => n.class_type === 'LoadImage').length, 1);
+        const { inputs } = nodes.find(n => n.class_type === generator)!;
+        assert.deepEqual(inputs[slot], ['1', 0]);
+        const other = slot === 'first_frame' ? 'reference_image' : 'first_frame';
+        assert.equal(Object.hasOwn(inputs, other), false);
+      });
+    }
+  }
+
+  test(engine + ' preserves both Ref2VA links when a later generator lists the model', async t => {
+    const checkpoint = 'MiniMax-H3-Ref2VA';
+    const graph = await submit(t, {
+      LoadImage: {}, SaveVideo,
+      FreeVideoGenerate: { output: ['VIDEO'], input: { optional: { reference_image: ['IMAGE'] } } },
+      FreeVideoMiniMaxH3: { output: ['VIDEO'], input: { required: {
+        model: [[checkpoint]], first_frame: ['IMAGE'], reference_image: ['IMAGE'],
+      } } },
+    }, engine, '', [VALID_PNG_BUFFER], 'local/minimax-h3-ref2va', VALID_PNG_BUFFER);
+    assert.equal(graph[2].class_type, 'FreeVideoMiniMaxH3');
+    assert.equal(graph[2].inputs.model, checkpoint);
+    assert.deepEqual(graph[2].inputs.first_frame, ['1', 0]);
+    assert.deepEqual(graph[2].inputs.reference_image, ['1', 0]);
+  });
+
+  test(engine + ' requires separate image sockets for distinct Ref2VA inputs before upload', async t => {
+    const calls: string[] = [];
+    let slot: string;
+    t.mock.method(globalThis, 'fetch', async (url: string) => {
+      calls.push(new URL(url).pathname);
+      return Response.json({ LoadImage: {}, SaveVideo,
+        FreeVideoGenerate: { output: ['VIDEO'], input: { optional: { [slot]: ['IMAGE'] } } } });
+    });
+    for (slot of ['reference_image', 'first_frame']) {
+      await assert.rejects(generateLocalVideo({
+        notes: 'engine=' + engine, model: 'local/minimax-h3-ref2va', prompt: 'test',
+        image: VALID_PNG_BUFFER, referenceImages: [Buffer.from(VALID_PNG_BUFFER)],
+        beforeDispatch: async () => { calls.push('dispatch'); },
+      }, {}), slot === 'first_frame' ? /reference_image/ : /first_frame/);
+      assert.deepEqual(calls.splice(0), ['/object_info']);
+    }
+  });
+
   test(engine + ' rejects a custom fallback without a model input before dispatch', async t => {
     const calls: string[] = [];
     let alternative: object;

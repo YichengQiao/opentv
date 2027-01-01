@@ -123,7 +123,7 @@ function modelOptions(node: unknown, key: string) {
 }
 
 const imageSlots = ['first_frame', 'last_frame', 'reference_image'] as const;
-type ImageInputs = Record<typeof imageSlots[number], boolean>;
+type ImageInputs = Record<typeof imageSlots[number], boolean> & { sharedFirst: boolean };
 
 // A widget default in the UI does not supply a required input in an API prompt.
 // The built-in sampler and single-node generator use different frame keys.
@@ -169,15 +169,25 @@ function loaderModelSlot(catalog: ComfyObjectInfo) {
 function checkImageInputs(input: ComfyObjectInfo[string]['input'], images: ImageInputs) {
   const field = (name: string) => input?.required?.[name] ?? input?.optional?.[name];
   // Older catalogs may list only the checkpoint. Keep the legacy graph in that case.
-  if (!imageSlots.some(field)) return !imageSlots.some(name => images[name]);
-  for (const name of imageSlots) {
+  if (!imageSlots.some(field)) return { inputsKnown: !imageSlots.some(name => images[name]) };
+  const acceptsImage = (name: string) => {
     const type = inputType(field(name));
-    const acceptsImage = typeof type === 'string' && type.split(',').some(t => ['IMAGE', '*'].includes(t.trim()));
-    if (images[name] ? !acceptsImage : input?.required?.[name]) {
+    return typeof type === 'string' && type.split(',').some(t => ['IMAGE', '*'].includes(t.trim()));
+  };
+  // Only the canvas's duplicate Ref2VA input can use a single socket. Decide
+  // per generator so a rejected candidate cannot change a later node's links.
+  let omitImage: 'first_frame' | 'reference_image' | undefined;
+  if (images.sharedFirst) {
+    const first = acceptsImage('first_frame'), reference = acceptsImage('reference_image');
+    if (first !== reference) omitImage = first ? 'reference_image' : 'first_frame';
+  }
+  for (const name of imageSlots) {
+    const connected = images[name] && name !== omitImage;
+    if (connected ? !acceptsImage(name) : input?.required?.[name]) {
       throw new LocalVideoError('invalid_request', undefined, name);
     }
   }
-  return true;
+  return { inputsKnown: true, omitImage };
 }
 
 export async function comfyVideoPlan(base: string, headers: Record<string, string>, model: string, images?: ImageInputs, signal?: AbortSignal) {
@@ -240,12 +250,12 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   if (catalog) {
     const required = freeVideoNode ? [loader] : [loader, 'MiniMaxH3Sampler'];
     required.push(catalog.SaveVideo || output.image < 0 ? 'SaveVideo' : 'VHS_VideoCombine');
-    if (images && Object.values(images).some(Boolean)) required.push('LoadImage');
+    if (images && imageSlots.some(name => images[name])) required.push('LoadImage');
     const missing = required.filter(key => !catalog[key]);
     if (missing.length) throw new LocalVideoError('node', undefined, missing.join(', '));
     if (images) checkRequiredInputs(catalog, generator);
   }
-  const inputsKnown = !images || checkImageInputs(catalog?.[generator]?.input, images);
+  const { inputsKnown, omitImage } = images ? checkImageInputs(catalog?.[generator]?.input, images) : { inputsKnown: true };
   if (output.image < 0 && !output.native) throw new LocalVideoError('node', undefined, 'SaveVideo');
   if (output.native && output.video < 0 && !catalog?.CreateVideo && !catalog?.VHS_VideoCombine) {
     throw new LocalVideoError('node', undefined, 'CreateVideo');
@@ -256,7 +266,7 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   const match = choices && resolveVideoModel(choices, model, true);
   const checkpoint = match ?? fallback;
   const modelSlot = catalog && images && !freeVideoNode ? loaderModelSlot(catalog) : 0;
-  return { plan: { freeVideoNode, output, checkpoint, modelSlot }, choices, freeText, listed: match !== undefined, inputsKnown };
+  return { plan: { freeVideoNode, output, checkpoint, modelSlot, omitImage }, choices, freeText, listed: match !== undefined, inputsKnown };
 }
 
 export async function probeVideoNodes(base: string, headers: Record<string, string>, signal: AbortSignal) {
