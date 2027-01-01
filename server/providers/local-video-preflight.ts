@@ -205,6 +205,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   // Keep the existing preference, but check the other graphs before reporting a missing node.
   // Only plan against this catalog. Never retry a submitted job.
   let firstError: LocalVideoError | undefined;
+  let sharedModelMismatch = false;
   let best: GeneratorPlan | undefined;
   const nodes = complete ? catalog as ComfyObjectInfo : undefined;
   for (const freeVideoNode of generators) {
@@ -212,9 +213,7 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       const candidate = planGenerator(nodes, freeVideoNode, model, images);
       if (!model || (candidate.listed && candidate.inputsKnown)) return candidate.plan;
       if (!candidate.listed && (best || firstError)) {
-        // A single-socket node's checkpoint list says nothing about another
-        // generator that can accept the shared image with a STRING or default model.
-        if (candidate.choices || (firstError?.code === 'local_video_engine_not_ready' && !images?.sharedFirst)) continue;
+        if (candidate.choices || (firstError?.code === 'local_video_engine_not_ready' && !sharedModelMismatch)) continue;
         // ComfyUI drops undeclared literals. Only a FreeVideo STRING field gets
         // the custom ID here. An unlisted standard loader uses its built-in default.
         if (!builtInVideoVariant(model) && !(freeVideoNode && candidate.freeText)) continue;
@@ -222,10 +221,13 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       if (!best || preferGenerator(candidate, best)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
+      if (images?.sharedFirst && error.code === 'local_video_engine_not_ready') sharedModelMismatch = true;
       firstError ??= error;
     }
   }
-  if (best) return best.plan;
+  // A legacy node can appear before or after the incompatible checkpoint.
+  // Don't guess both its image sockets and its model after a Ref2VA mismatch.
+  if (best && (!sharedModelMismatch || best.inputsKnown || best.listed)) return best.plan;
   throw firstError;
 }
 
