@@ -45,21 +45,23 @@ async function fixture(t: TestContext, engine: string) {
 
 for (const engine of ['comfyui', 'freevideo']) {
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
-  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary mixed batches', 'partial previews',
+  for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary partial GIFs', 'temporary switched GIFs',
+    'temporary mixed batches', 'partial previews',
     'saved switched previews', 'temporary switched previews', 'saved generic previews', 'temporary generic previews']) {
     test(engine + ' preserves take numbers across incomplete ' + layout, async t => {
       const { graph, run, dir, service, providerId } = await fixture(t, engine);
       const text = layout === 'text exports', partial = layout.endsWith('previews');
+      const partialGif = layout === 'temporary partial GIFs' || layout === 'temporary switched GIFs';
       const saved = text || layout.startsWith('saved');
       const ids = ['save', 'one', 'two'];
-      const isGif = (i: number) => layout === 'temporary GIFs' || (layout !== 'temporary movies' && i > 0);
+      const isGif = (i: number) => layout.endsWith('GIFs') || (layout !== 'temporary movies' && i > 0);
       const ext = (i: number) => isGif(i) ? '.gif' : '.mp4';
       const paths = ids.map((_, i) => join(dir, 'take' + (i ? '-' + (i + 1) : '') + ext(i)));
       const read = () => Promise.all(paths.map(path => readFile(path)));
       const save = () => text ? service.generateVideo({ providerId, requiredProviderId: providerId,
         model: 'local-h3', prompt: 'shot', saveToPath: paths[0] }) : run('take' + ext(0));
       const combine = (i: number) => ({ class_type: 'VHS_VideoCombine', inputs: {
-        images: [partial && i === 1 ? 'first' : 'pair', 0], save_output: saved, format: isGif(i) ? 'image/gif' : 'video/h264-mp4',
+        images: [(partial || partialGif) && i === 1 ? 'first' : 'pair', 0], save_output: saved, format: isGif(i) ? 'image/gif' : 'video/h264-mp4',
       } });
       const oneSaver = layout.includes('generic') ? { class_type: 'CustomSaver', inputs: { images: ['first', 0], save_output: saved } }
         : layout.includes('switched') ? { ...combine(1), inputs: { ...combine(1).inputs, format: ['fmt', 0] } } : combine(1);
@@ -78,6 +80,7 @@ for (const engine of ['comfyui', 'freevideo']) {
         const outputs = { save: { files: [files[0]] }, one, two: { files: [files[2]] } };
         if (pathname === '/history/job') return Response.json({ job: { outputs } });
         const name = searchParams.get('filename')!;
+        if (name === 'failed.gif') return new Response(null, { status: 502 });
         if (name === 'thumb.png') return new Response(new Uint8Array(makeValidPng()));
         const i = files.findIndex(file => file.filename === name);
         return new Response(new Uint8Array(i === 1 && replacement ? replacement : bodies[i]));
@@ -100,6 +103,18 @@ for (const engine of ['comfyui', 'freevideo']) {
       }
       assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
       assert.deepEqual(await read(), bodies);
+      if (partialGif) {
+        files[1].filename = 'failed.gif';
+        await assert.rejects(save(), /HTTP 502/);
+        assert.deepEqual(await read(), bodies);
+        files[1].filename = 'one.gif';
+        replacement = Buffer.alloc(0);
+        await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
+        assert.deepEqual(await read(), bodies);
+        replacement = undefined;
+        assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths);
+        assert.deepEqual(await read(), bodies);
+      }
       if (text) {
         one = { files: [{ filename: 'thumb.png' }] };
         assert.deepEqual((await save()).outputs.map(file => file.savedPath), paths.slice(0, 2));

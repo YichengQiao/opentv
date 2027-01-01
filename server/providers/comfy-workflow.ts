@@ -187,8 +187,8 @@ function outputKind(graph: Graph, node: ComfyNode, format: unknown): OutputKind 
   const vhs = name === 'VHS_VideoCombine';
   if (!vhs && (/preview/i.test(name) || !/save|export|writer|output|sink|mux/i.test(name))) return;
   const temporary = knownBoolean(graph, inputs.save_output) === false;
-  const implicitGif = name === 'SaveAnimatedGIF' || (inputs.format == null && gifName.test(name));
-  if (implicitGif || (typeof format === 'string' && /^(?:image|video)\/gif$/i.test(format))) {
+  const implicitGif = name === 'SaveAnimatedGIF' || (format == null && gifName.test(name));
+  if (implicitGif || (typeof format === 'string' && /^(?:(?:image|video)\/)?gif$/i.test(format))) {
     return temporary ? 'temporaryGif' : 'gif';
   }
   if (vhs) {
@@ -326,13 +326,21 @@ function checkFrameInputs(graph: Graph, frames: VideoFrameInputs): FrameOutputs 
     const gifSavers = new Set(groups.get('gif')?.keys());
     const genericSavers = new Set(valid('generic'));
     const movieSavers = new Set([...valid('movie'), ...valid('custom'), ...genericSavers]);
-    // An explicit temporary GIF request downloads only primary savers. In a mixed
-    // batch even a first-frame preview occupies a slot alongside the movie.
     const gifOnly = frames.preferGif && kind === 'temporaryGif';
+    // A lone requested GIF can skip previews. With numbered takes, even a
+    // first-frame GIF occupies a slot, though it cannot become the primary.
+    const temporaryGifs = gifOnly && primary.size === 1 ? primary : new Set(groups.get('temporaryGif')?.keys());
+    const temporaryMovies = new Set(gifOnly ? [] : valid('temporaryMovie'));
+    if (gifOnly && primary.size > 1) {
+      // A runtime format can also supply a GIF. Track it until download
+      // without requiring a GIF from a generator that can produce either.
+      for (const id of groups.get('temporaryMovie')?.keys() ?? []) {
+        if (dynamicSavers.has(id)) temporaryMovies.add(id);
+      }
+    }
     return { primary, checked, requireMovie, confirmThumbnails, fallbackGifs, gifSavers, movieSavers, genericSavers,
       dynamicSavers, savedPreviews, temporaryPreviews: gifOnly ? new Set() : temporaryPreviews,
-      temporaryMovies: new Set(gifOnly ? [] : valid('temporaryMovie')),
-      temporaryGifs: gifOnly ? primary : new Set(groups.get('temporaryGif')?.keys()) };
+      temporaryMovies, temporaryGifs };
   }
   // With no known output, retain the graph-wide check for custom workflows.
   const missing = group ? group.values().next().value : missingFrame(Object.values(graph), literal, frames);
@@ -375,7 +383,11 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
     nodeIds.some(id => !Object.hasOwn(opts.workflow, id) || selection.checked.has(id)));
   if (opts.preferGif) {
     const requested = candidates.filter(item => item.nodeIds?.some(id => selection.primary.has(id)));
-    if (requested.length && requested.every(item => item.type === 'temp')) return requested;
+    if (requested.length && requested.every(item => item.type === 'temp')) {
+      if (!requested.some(item => item.nodeIds?.some(id => selection.temporaryGifs.has(id)))) return requested;
+      return candidates.filter(item => item.type === 'temp' &&
+        item.nodeIds?.some(id => selection.temporaryGifs.has(id) || selection.temporaryMovies.has(id)));
+    }
   }
   return candidates;
 }

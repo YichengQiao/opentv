@@ -75,6 +75,8 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
       for (const exporter of [
         saver('image/gif', source, 'CustomVideoExporter'),
         saver(undefined, source, 'SaveGIF'),
+        saver('gif', source, 'SaveGIF'),
+        saver(['fmt', 0], source, 'SaveGIF'),
         { ...switched, inputs: { ...switched.inputs, save_output: ['destination', 0] } },
       ]) {
         workflow(exporter);
