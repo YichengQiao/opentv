@@ -331,10 +331,16 @@ test('saved GIFs precede temporary movies and only known false switches mark a p
       flag: { class_type: 'PrimitiveBoolean', inputs: { value: false } },
       cycle: { class_type: 'PrimitiveBoolean', inputs: { value: ['cycle', 0] } },
       enabled: { class_type: 'PrimitiveBoolean', inputs: { value: true } },
+      disabled: { class_type: 'ComfySwitchNode', inputs: { switch: ['enabled', 0], on_true: ['flag', 0], on_false: true } },
+      nested: { class_type: 'ComfySwitchNode', inputs: { switch: ['disabled', 0], on_true: true, on_false: ['disabled', 0] } },
+      loop: { class_type: 'ComfySwitchNode', inputs: { switch: ['loop', 0], on_true: false, on_false: true } },
       saved: { class_type: gif, inputs: { images: ['first', 0], format: 'image/gif' } },
       other: { class_type: 'VHS_VideoCombine', inputs: { images: ['pair', 0], format, save_output } },
     }), 0, undefined, { image: makeValidPng(), lastImage: makeValidPng(0, 0, 255) });
   await assert.rejects(check(['flag', 0]), /LAST_FRAME/);
+  await assert.rejects(check(['nested', 0]), /LAST_FRAME/);
+  await check(['loop', 0]);
+  await check(['disabled', 1]);
   await assert.rejects(check(false, 'video/h264-mp4', 'VHS_VideoCombine'), /LAST_FRAME/);
   await assert.rejects(check(true, 'image/webp'), /LAST_FRAME/);
   for (const setting of [true, { __value__: true }, ['enabled', 0], ['flag', 1], ['unknown', 0], ['cycle', 0]]) {

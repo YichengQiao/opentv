@@ -68,9 +68,7 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         sources.set(url, ids);
         for (const id of ids) {
           const dynamic = savers?.dynamicSavers.has(id);
-          // A dynamic preview can occupy a GIF slot. A movie discarded
-          // for missing frames cannot release that slot for a later take.
-          if (!dynamic || mimeType === 'image/gif' || movieSlot) pendingPreviews.delete(id);
+          pendingPreviews.delete(id);
           if (mimeType === 'image/gif') pendingGifs.delete(id);
           if (mimeType !== 'image/gif' || dynamic || savers?.genericSavers.has(id)) pendingMovies.delete(id);
         }
@@ -105,6 +103,12 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
       const confirmed = !!frameOutputs?.confirmThumbnails?.size && canPreview();
       const selected = selectVideoOutputs(outputs, frameOutputs, sources, preferGif, confirmed);
       if (missing) throw missing;
+      // Selection moves the primary to the front. Dropping a stale movie is
+      // safe only if no numbered take would move into its place.
+      if (selected.length > 1 && selected.length < outputs.length) {
+        const companions = outputs.filter(file => file !== selected[0]);
+        if (selected.slice(1).some((file, i) => file !== companions[i])) throw incompleteBatch();
+      }
       if (ambiguousStill && (!frameOutputs || selected.some(file => file.mimeType.startsWith('video/')))) throw incompleteBatch();
       if (leadingEmpty && outputs.some(file => file.mimeType === 'image/gif')) throw incompleteBatch();
       const loneMovie = selected.length === 1 && selected[0].mimeType.startsWith('video/');

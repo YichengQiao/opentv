@@ -116,17 +116,33 @@ function frameLiterals(graph: Graph) {
 }
 
 function knownBoolean(graph: Graph, value: unknown): boolean | undefined {
-  const seen = new Set<string>();
-  while (Array.isArray(value)) {
-    const [id, slot] = value;
-    if (value.length !== 2 || typeof id !== 'string' || slot !== 0 || seen.has(id)) return;
-    const node = graph[id];
-    if (node?.class_type !== 'PrimitiveBoolean') return;
-    seen.add(id);
-    value = node.inputs.value;
+  const cache = new Map<string, boolean | undefined>();
+  function read(input: unknown, depth: number): boolean | undefined {
+    const seen = new Set<string>();
+    while (Array.isArray(input)) {
+      const [id, slot] = input;
+      if (input.length !== 2 || typeof id !== 'string' || slot !== 0 || seen.has(id)) return;
+      const node = graph[id];
+      if (node?.class_type === 'ComfySwitchNode') {
+        if (cache.has(id)) return cache.get(id);
+        if (depth >= 256) return;
+        // A cycle or a runtime selector is unknown. Only visit the selected branch.
+        cache.set(id, undefined);
+        const { inputs } = node;
+        const selected = read(inputs.switch, depth + 1);
+        if (selected === undefined) return;
+        const result = read(selected ? inputs.on_true : inputs.on_false, depth + 1);
+        cache.set(id, result);
+        return result;
+      }
+      if (node?.class_type !== 'PrimitiveBoolean') return;
+      seen.add(id);
+      input = node.inputs.value;
+    }
+    const literal = isRecord(input) ? input.__value__ : input;
+    return typeof literal === 'boolean' ? literal : undefined;
   }
-  const literal = isRecord(value) ? value.__value__ : value;
-  return typeof literal === 'boolean' ? literal : undefined;
+  return read(value, 0);
 }
 
 // Each saver must supply its own frames. A separate preview or another movie
@@ -160,18 +176,21 @@ type FrameOutputs = {
   fallbackGifs?: Set<string>;
 };
 
+const gifName = /^(?:(?:save|export)[ _-]?(?:animated[ _-]?)?gif|gif[ _-]?(?:saver|writer|exporter))$/i;
 const movieName = /video|movie|mp4|webm|mkv/i;
 
 function outputKind(graph: Graph, node: ComfyNode, format: unknown): OutputKind | undefined {
   const { class_type: name, inputs } = node;
   if (name === 'SaveLatent') return; // Intermediate samples never occupy a numbered media slot.
   if (name === 'SaveVideo' || name === 'SaveWEBM') return 'movie';
-  if (name === 'SaveAnimatedGIF') return 'gif';
   if (name === 'SaveAnimatedWEBP' || name === 'SaveAnimatedPNG') return 'animation';
   const vhs = name === 'VHS_VideoCombine';
   if (!vhs && (/preview/i.test(name) || !/save|export|writer|output|sink|mux/i.test(name))) return;
   const temporary = knownBoolean(graph, inputs.save_output) === false;
-  if (typeof format === 'string' && /^(?:image|video)\/gif$/i.test(format)) return temporary ? 'temporaryGif' : 'gif';
+  const implicitGif = name === 'SaveAnimatedGIF' || (inputs.format == null && gifName.test(name));
+  if (implicitGif || (typeof format === 'string' && /^(?:image|video)\/gif$/i.test(format))) {
+    return temporary ? 'temporaryGif' : 'gif';
+  }
   if (vhs) {
     if (typeof format === 'string' && format.startsWith('image/')) return 'animation';
     return temporary ? 'temporaryMovie' : 'movie';
@@ -378,6 +397,12 @@ export function selectVideoOutputs(outputs: LocalGenerationResult['outputs'], se
     if (preferGif) return file.mimeType === 'image/gif';
     return (preferGif === undefined && !selection?.requireMovie) || file.mimeType.startsWith('video/');
   });
+  // Prefer a movie on canvas, but a runtime format can resolve to a GIF.
+  // Never substitute it for a definite movie or an explicit video destination.
+  if (index < 0 && preferGif === undefined && selection &&
+      [...selection.primary].every(id => selection.dynamicSavers.has(id))) {
+    index = files.findIndex(file => file.mimeType === 'image/gif' && ids(file).some(id => selection.primary.has(id)));
+  }
   if (index < 0 && thumbnailsConfirmed && selection?.fallbackGifs) {
     const gifs = selection.fallbackGifs;
     index = files.findIndex(file => file.mimeType === 'image/gif' && ids(file).some(id => gifs.has(id)));

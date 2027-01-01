@@ -26,12 +26,14 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
       await service.upsertProvider({ id: providerId, kind: 'local-video', name: 'Test', enabled: true,
         notes: 'engine=' + engine, baseUrl: 'http://127.0.0.1:8188' });
       const paths = ['take.mp4', 'take-2.gif', 'take-3.gif'].map(name => join(dir, name));
-      const save = () => service.generateVideo({ providerId, prompt: 'shot', saveToPath: paths[0],
+      const generate = (saveToPath?: string) => service.generateVideo({ providerId, prompt: 'shot', saveToPath,
         ...(mode === 'text' ? { model: 'local-h3' } :
           { model: 'local/minimax-h3-fl2va', mode: 'first-last-frame' as const, image, lastImage }) });
+      const save = () => generate(paths[0]);
       const source = mode === 'text' ? 'sampler' : 'pair';
       const saver = (format: unknown, id = source, class_type = 'VHS_VideoCombine') =>
         ({ class_type, inputs: { images: [id, 0], format, save_output: !temporary } });
+      let solo = false;
       const workflow = (preview: object, useGif = true) => {
         env.OPENTV_LOCAL_H3_WORKFLOW = JSON.stringify({
           sampler: { class_type: 'Sampler', inputs: { text: '{{PROMPT}}' } },
@@ -39,7 +41,9 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
           last: { class_type: 'LoadImage', inputs: { image: '{{LAST_FRAME}}' } },
           pair: { class_type: 'ImageBatch', inputs: { image1: ['first', 0], image2: ['last', 0] } },
           fmt: { class_type: 'ComfySwitchNode', inputs: { switch: useGif, on_true: 'image/gif', on_false: 'video/h264-mp4' } },
-          movie: saver('video/h264-mp4'), preview, final: saver('image/gif'),
+          enabled: { class_type: 'PrimitiveBoolean', inputs: { value: !temporary } },
+          destination: { class_type: 'ComfySwitchNode', inputs: { switch: ['enabled', 0], on_true: true, on_false: false } },
+          ...(solo ? { preview } : { movie: saver('video/h264-mp4'), preview, final: saver('image/gif') }),
         });
       };
       const file = (filename: string) => ({ gifs: [{ filename, type: temporary ? 'temp' : 'output' }] });
@@ -48,7 +52,7 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
         const { pathname, searchParams } = new URL(url);
         if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
         if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
-        if (pathname === '/history/job') return Response.json({ job: { outputs: {
+        if (pathname === '/history/job') return Response.json({ job: { outputs: solo ? { preview } : {
           movie: file('movie.mp4'), preview, final: file('blue.gif'),
         } } });
         assert.equal(pathname, '/view');
@@ -67,11 +71,18 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
         await assert.rejects(save(), { code: 'LOCAL_OUTPUT_INVALID' });
         assert.deepEqual(await read(), previous);
       };
-      workflow(saver('image/gif', source, 'CustomVideoExporter'));
-      await complete();
-      await blocked();
-      await blocked({ gifs: [] });
-      await complete();
+      const switched = saver('image/gif');
+      for (const exporter of [
+        saver('image/gif', source, 'CustomVideoExporter'),
+        saver(undefined, source, 'SaveGIF'),
+        { ...switched, inputs: { ...switched.inputs, save_output: ['destination', 0] } },
+      ]) {
+        workflow(exporter);
+        await complete();
+        await blocked();
+        await blocked({ gifs: [] });
+        await complete();
+      }
 
       workflow(saver(['fmt', 0]));
       await blocked();
@@ -81,10 +92,19 @@ for (const engine of ['comfyui', 'freevideo']) for (const temporary of [false, t
       if (mode === 'frames') {
         workflow(saver(['fmt', 0], 'first'), false);
         await blocked(file('stale.mp4'));
-        workflow(saver(undefined, 'first', 'CustomSaver'));
-        await blocked(file('stale.mp4'));
+        for (const stale of [saver(undefined, 'first', 'CustomSaver'), saver('video/h264-mp4', 'first')]) {
+          workflow(stale);
+          await blocked(file('stale.mp4'));
+        }
         workflow(saver(['fmt', 0], 'first'));
         await complete();
+
+        solo = true;
+        workflow(saver(['fmt', 0]));
+        assert.deepEqual((await generate()).outputs.map(o => o.buffer), [red]);
+        await blocked(file('red.gif'));
+        workflow(saver('video/h264-mp4'));
+        await assert.rejects(generate(), { code: 'LOCAL_OUTPUT_INVALID' });
       }
     });
   }
