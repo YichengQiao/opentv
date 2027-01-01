@@ -28,7 +28,8 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
     const movies = temporary ? savers?.temporaryMovies : savers?.movieSavers;
     const pendingGifs = new Set(gifs);
     const pendingPreviews = new Set(temporary ? frameOutputs?.temporaryPreviews : frameOutputs?.savedPreviews);
-    const mixed = !!savers?.genericSavers.size && !!gifs?.size;
+    const mixed = !!gifs?.size && !!movies && [...movies].some(id =>
+      savers?.genericSavers.has(id) || savers?.dynamicSavers.has(id));
     const pendingMovies = new Set(movies && (temporary || movies.size > 1 || mixed) ? movies : []);
     let companionError: Error | undefined;
     let thumbnails = 0;
@@ -66,9 +67,12 @@ export function trackVideoBatch({ frameOutputs, preferGif, workflow }: ComfyProm
         }
         sources.set(url, ids);
         for (const id of ids) {
-          pendingPreviews.delete(id);
-          (mimeType === 'image/gif' ? pendingGifs : pendingMovies).delete(id);
-          if (savers?.genericSavers.has(id)) pendingMovies.delete(id);
+          const dynamic = savers?.dynamicSavers.has(id);
+          // A dynamic preview can occupy a GIF slot. A movie discarded
+          // for missing frames cannot release that slot for a later take.
+          if (!dynamic || mimeType === 'image/gif' || movieSlot) pendingPreviews.delete(id);
+          if (mimeType === 'image/gif') pendingGifs.delete(id);
+          if (mimeType !== 'image/gif' || dynamic || savers?.genericSavers.has(id)) pendingMovies.delete(id);
         }
         return true;
       }
