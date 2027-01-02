@@ -205,7 +205,6 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
   // Keep the existing preference, but check the other graphs before reporting a missing node.
   // Only plan against this catalog. Never retry a submitted job.
   let firstError: LocalVideoError | undefined;
-  let sharedModelMismatch = false;
   let best: GeneratorPlan | undefined;
   const nodes = complete ? catalog as ComfyObjectInfo : undefined;
   for (const freeVideoNode of generators) {
@@ -213,7 +212,9 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       const candidate = planGenerator(nodes, freeVideoNode, model, images);
       if (!model || (candidate.listed && candidate.inputsKnown)) return candidate.plan;
       if (!candidate.listed && (best || firstError)) {
-        if (candidate.choices || (firstError?.code === 'local_video_engine_not_ready' && !sharedModelMismatch)) continue;
+        // A single-socket node's checkpoint list says nothing about another
+        // generator that can accept the shared image with a STRING or default model.
+        if (candidate.choices || (firstError?.code === 'local_video_engine_not_ready' && !images?.sharedFirst)) continue;
         // ComfyUI drops undeclared literals. Only a FreeVideo STRING field gets
         // the custom ID here. An unlisted standard loader uses its built-in default.
         if (!builtInVideoVariant(model) && !(freeVideoNode && candidate.freeText)) continue;
@@ -221,13 +222,10 @@ export async function comfyVideoPlan(base: string, headers: Record<string, strin
       if (!best || preferGenerator(candidate, best)) best = candidate;
     } catch (error) {
       if (!(error instanceof LocalVideoError)) throw error;
-      if (images?.sharedFirst && error.code === 'local_video_engine_not_ready') sharedModelMismatch = true;
       firstError ??= error;
     }
   }
-  // A legacy node can appear before or after the incompatible checkpoint.
-  // Don't guess both its image sockets and its model after a Ref2VA mismatch.
-  if (best && (!sharedModelMismatch || best.inputsKnown || best.listed)) return best.plan;
+  if (best) return best.plan;
   throw firstError;
 }
 
@@ -242,7 +240,8 @@ function preferGenerator(candidate: GeneratorPlan, current: GeneratorPlan) {
     return candidate.inputsKnown;
   }
   if (candidate.listed !== current.listed) return candidate.listed;
-  return !!candidate.freeText && !current.freeText;
+  if (!!candidate.freeText !== !!current.freeText) return !!candidate.freeText;
+  return !candidate.choices && !!current.choices;
 }
 
 function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: string | undefined,
@@ -268,6 +267,13 @@ function planGenerator(catalog: ComfyObjectInfo | undefined, freeVideoNode: stri
   const fallback = freeVideoNode ? model : model.includes('ref2va') ? 'minimax-h3-ref2va' : 'minimax-h3-fl2va';
   // A built-in fallback may appear in the dropdown even for an unrelated custom model.
   const match = choices && resolveVideoModel(choices, model, true);
+  // Check shared Ref2VA fallbacks even without a checkpoint list.
+  // Legacy catalogs may omit all inputs except the checkpoint.
+  const input = catalog?.[generator]?.input;
+  if (images && !inputsKnown && (match !== undefined || images.sharedFirst) &&
+    (input?.required?.prompt || input?.optional?.prompt)) {
+    throw new LocalVideoError('invalid_request', undefined, imageSlots.find(name => images[name]));
+  }
   const checkpoint = match ?? fallback;
   // Only adapt a shared input when the node can take the proposed checkpoint.
   // Generic dropdown entries can leave model resolution inconclusive.
