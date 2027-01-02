@@ -44,6 +44,60 @@ async function fixture(t: TestContext, engine: string) {
 }
 
 for (const engine of ['comfyui', 'freevideo']) {
+  for (const temporary of [false, true]) {
+    test(engine + ' preserves ' + (temporary ? 'temporary' : 'saved') + ' custom MP4 companion slots', async t => {
+      const { graph, run, dir, check } = await fixture(t, engine);
+      const { ffmpeg } = await resolveMediaBinaries();
+      assert.ok(ffmpeg);
+      const colors = ['red', 'lime', 'blue'];
+      const movies = colors.map(color => execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'color=' + color + ':s=16x16',
+        '-frames:v', '1', '-c:v', 'libx264', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1']));
+      const paths = ['take.mp4', 'take-2.mp4', 'take-3.mp4'].map(name => join(dir, name));
+      const read = () => Promise.all(paths.map(path => readFile(path)));
+      const saver = (class_type: string, port: string, source = 'pair') =>
+        ({ class_type, inputs: { [port]: [source, 0], save_output: !temporary } });
+      const other = saver('VHS_VideoCombine', 'images');
+      const entry = (i: number) => ({ videos: [{ filename: colors[i] + '.mp4', type: temporary ? 'temp' : 'output' }] });
+      let fault = '';
+      t.mock.method(globalThis, 'fetch', async (url: string) => {
+        const { pathname, searchParams } = new URL(url);
+        if (pathname === '/upload/image') return Response.json({ name: 'frame.png' });
+        if (pathname === '/prompt') return Response.json({ prompt_id: 'job' });
+        if (pathname === '/history/job') return Response.json({ job: { outputs: {
+          a: entry(0), b: fault === 'missing' ? undefined : entry(1), c: entry(2),
+        } } });
+        assert.equal(pathname, '/view');
+        const i = colors.findIndex(color => color + '.mp4' === searchParams.get('filename'));
+        if (i === 1 && fault === '502') return new Response(null, { status: 502 });
+        if (i === 1 && fault === 'empty') return new Response(null);
+        const bytes = i === 1 && fault === 'corrupt' ? movies[i].subarray(0, 32) : movies[i];
+        return new Response(new Uint8Array(bytes));
+      });
+      const complete = async () => {
+        fault = '';
+        assert.deepEqual((await run()).outputs.map(file => file.savedPath), paths);
+        assert.deepEqual(await read(), movies);
+      };
+      for (const class_type of ['CustomMP4Saver', 'CustomSaver']) for (const port of ['video_frames', 'custom_port']) {
+        const middle = saver(class_type, port);
+        graph({ a: other, b: middle, c: other });
+        await complete();
+        const previous = [...movies].reverse();
+        await Promise.all(paths.map((path, i) => writeFile(path, previous[i])));
+        for (fault of ['missing', '502', 'empty', 'corrupt']) {
+          await assert.rejects(run(), fault === '502' ? /HTTP 502/ : { code: 'LOCAL_OUTPUT_INVALID' });
+          assert.deepEqual(await read(), previous);
+        }
+        await complete();
+        graph({ a: saver('VHS_VideoCombine', 'images', 'first'), b: middle });
+        await assert.rejects(check(), /LAST_FRAME/);
+      }
+      graph({ a: other, b: saver('CustomMP4Saver', 'images', 'first'), c: other });
+      await assert.rejects(run(), { code: 'LOCAL_OUTPUT_INVALID' });
+      assert.deepEqual(await read(), movies);
+    });
+  }
+
   const generic = { class_type: 'CustomSaver', inputs: { images: ['pair', 0] } };
   for (const layout of ['text exports', 'temporary movies', 'temporary GIFs', 'temporary partial GIFs', 'temporary switched GIFs',
     'temporary mixed batches', 'partial previews',

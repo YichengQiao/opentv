@@ -163,7 +163,7 @@ export type ComfyPromptOptions = {
 type FrameOutputs = {
   forHistory?: (items: ComfyHistoryOutputItem[]) => FrameOutputs | undefined;
   primary: Set<string>;
-  checked: Map<string, boolean>;
+  checked: Map<string, boolean | undefined>;
   requireMovie: boolean;
   savedPreviews: ReadonlySet<string>;
   temporaryPreviews: ReadonlySet<string>;
@@ -288,16 +288,21 @@ function dependencies(graph: Graph, node: ComfyNode) {
 function checkFrameInputs(graph: Graph, frames: VideoFrameInputs, history?: ComfyHistoryOutputItem[]): FrameOutputs | undefined {
   const literal = frameLiterals(graph);
   const groups = new Map<OutputKind, Map<string, string | undefined>>();
-  const checked = new Map<string, boolean>();
+  const checked = new Map<string, boolean | undefined>();
   const savedPreviews = new Set<string>(), temporaryPreviews = new Set<string>();
   const dynamicSavers = new Set<string>();
   let resolveDestination = false;
   for (const { id, node, kind, dynamic, runtime, temporary } of videoSavers(graph, literal, history)) {
     const nodes = dependencies(graph, node);
-    // An untraceable GIF cannot prove frame coverage, but dropping it before
-    // download would silently renumber the remaining companions.
-    if (!nodes.size && kind !== 'gif' && kind !== 'temporaryGif') continue;
+    if (!nodes.size && kind === 'animation') continue;
     if (runtime && !history) resolveDestination = true;
+    // Keep an untraceable movie's history slot without letting it prove
+    // frame coverage or displace a checked primary. A traced stale movie is false.
+    if (!nodes.size && kind !== 'gif' && kind !== 'temporaryGif') {
+      checked.set(id, undefined);
+      (temporary ? temporaryPreviews : savedPreviews).add(id);
+      continue;
+    }
     if (dynamic) dynamicSavers.add(id);
     const missing = missingFrame(nodes, literal, frames);
     if (!groups.has(kind)) groups.set(kind, new Map());
@@ -410,7 +415,7 @@ export function frameDownloads(items: ComfyHistoryOutputItem[], opts: ComfyPromp
 // Use the same eligibility for failed transfers and successfully downloaded movies.
 // A preview alias cannot rescue a stale movie. Another checked saver can.
 export function acceptsFrameMovie({ checked }: FrameOutputs, nodeIds: string[] = []) {
-  const known = nodeIds.filter(id => checked.has(id));
+  const known = nodeIds.filter(id => checked.get(id) !== undefined);
   return !known.length || known.some(id => checked.get(id));
 }
 
